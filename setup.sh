@@ -4,7 +4,7 @@
 # Registers this checkout as a Claude Code plugin marketplace and installs its
 # plugins through the Claude Code CLI, so Claude Code actually loads them.
 # It does the same thing as running, inside Claude Code:
-#   /plugin marketplace add HermeticOrmus/LibreFinTech-Claude-Code
+#   /plugin marketplace add Ormus-Solutions/LibreFinTech-Claude-Code
 #   /plugin install <plugin>@libre-fintech
 #
 # With --grok it installs into Grok Build through the grok CLI instead, the
