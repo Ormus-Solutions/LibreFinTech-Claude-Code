@@ -175,7 +175,7 @@ class LedgerSchemaTest(unittest.TestCase):
         self.refused("account with entries keeps its currency",
                      "UPDATE accounts SET currency = 'EUR' WHERE id = 1")
         self.refused(
-            "account id already exists",
+            "account id or code already exists",
             "INSERT OR REPLACE INTO accounts (id, code, name, currency)"
             " VALUES (1, '1000', 'Cash', 'EUR')")
         self.refused("account id is fixed",
@@ -186,6 +186,42 @@ class LedgerSchemaTest(unittest.TestCase):
         self.assertEqual(currency, "USD")
         # An account that has no entries yet can still be corrected.
         self.db.execute("UPDATE accounts SET currency = 'GBP' WHERE id = 3")
+
+    def test_account_is_not_replaced_through_its_code(self):
+        # `code` is unique, so OR REPLACE would remove the account that
+        # holds it. With foreign keys off nothing else stops that.
+        self.posted_deposit()
+        for foreign_keys in ("ON", "OFF"):
+            with self.subTest(foreign_keys=foreign_keys):
+                # The pragma does nothing inside an open transaction.
+                self.db.rollback()
+                self.db.execute("PRAGMA foreign_keys = " + foreign_keys)
+                self.assertEqual(
+                    self.db.execute("PRAGMA foreign_keys").fetchone()[0],
+                    1 if foreign_keys == "ON" else 0)
+                self.refused(
+                    "account id or code already exists",
+                    "INSERT OR REPLACE INTO accounts (code, name, currency)"
+                    " VALUES ('1010', 'Other', 'GBP')")
+                self.refused(
+                    "account id or code already exists",
+                    "INSERT OR REPLACE INTO accounts (code, name, currency)"
+                    " VALUES ('1000', 'Other', 'GBP')")
+                self.refused(
+                    "account code is fixed",
+                    "UPDATE OR REPLACE accounts SET code = '1000'"
+                    " WHERE id = 3")
+                self.refused("account code is fixed",
+                             "UPDATE accounts SET code = '1011' WHERE id = 3")
+                rows = self.db.execute(
+                    "SELECT id, code, currency FROM accounts ORDER BY id"
+                ).fetchall()
+                self.assertEqual(rows, [
+                    (1, "1000", "USD"), (2, "2000", "USD"),
+                    (3, "1010", "EUR"), (4, "2010", "EUR")])
+                self.assertEqual(self.balance(1), 1500)
+        # The name is a label and can still be corrected.
+        self.db.execute("UPDATE accounts SET name = 'Till' WHERE id = 1")
 
     def test_amount_must_be_a_positive_integer(self):
         for amount in (0, -5, 10.5, "abc"):

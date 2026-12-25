@@ -19,7 +19,8 @@
 -- and, unless PRAGMA recursive_triggers is ON, fire no delete trigger for
 -- it. The insert guards and the fixed keys below close that path, so the
 -- rules hold with that pragma on or off. Give a row a new id (or leave the
--- id out); an insert that names an existing id is refused.
+-- id out); an insert that names an existing id, account code or transaction
+-- reference is refused.
 
 CREATE TABLE accounts (
     id        INTEGER PRIMARY KEY,
@@ -51,13 +52,17 @@ CREATE TABLE entries (
 CREATE INDEX entries_transaction_id ON entries (transaction_id);
 CREATE INDEX entries_account_id ON entries (account_id);
 
--- An account is not replaced, and its id is fixed. Its currency is fixed
--- once it has entries: they were checked against it when they were inserted.
+-- An account is not replaced, and its id and its code are fixed. Its
+-- currency is fixed once it has entries: they were checked against it when
+-- they were inserted.
 CREATE TRIGGER accounts_insert_guard
 BEFORE INSERT ON accounts
 BEGIN
-    SELECT RAISE(ABORT, 'account id already exists')
-    WHERE EXISTS (SELECT 1 FROM accounts WHERE id = NEW.id);
+    SELECT RAISE(ABORT, 'account id or code already exists')
+    WHERE EXISTS (
+        SELECT 1 FROM accounts
+        WHERE id = NEW.id OR code = NEW.code
+    );
 END;
 
 CREATE TRIGGER accounts_update_guard
@@ -65,6 +70,8 @@ BEFORE UPDATE ON accounts
 BEGIN
     SELECT RAISE(ABORT, 'account id is fixed')
     WHERE NEW.id <> OLD.id;
+    SELECT RAISE(ABORT, 'account code is fixed')
+    WHERE NEW.code <> OLD.code;
     SELECT RAISE(ABORT, 'account with entries keeps its currency')
     WHERE NEW.currency <> OLD.currency
       AND EXISTS (SELECT 1 FROM entries WHERE account_id = OLD.id);
