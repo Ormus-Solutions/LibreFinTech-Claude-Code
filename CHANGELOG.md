@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- An Install section in each of the 20 plugin READMEs that had none, with the line that installs that plugin from this marketplace. In 17 of them, step 1 of Quick Start no longer tells you to copy the plugin folder.
+
+### Fixed
+- 26 local links that pointed to missing files resolve or are gone: the sibling plugin links in three skill files and the `docs/` links in the learning paths. QUICK_START no longer names an `examples/python/` folder or the commands `/refund` and `/chargeback`, and CONTRIBUTING, `scripts/check.sh` and the verify skill no longer say CI runs the checks.
+- The install and clone lines in README.md, QUICK_START.md and the usage comment of `setup.sh` name the repo by its current owner, `Ormus-Solutions`. A marketplace added under the old name made `/plugin install <plugin> --marketplace Ormus-Solutions/LibreFinTech-Claude-Code` fail.
+- 17 plugin READMEs take their usage examples, What's Included lines and Key Patterns list from the plugin's own command, agent and skill files, instead of a boilerplate with actions and a `--context` flag the commands do not define.
+
 ## [1.1.0] - 2026-09-30
 
 ### Added
