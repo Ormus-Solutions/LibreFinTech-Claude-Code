@@ -44,6 +44,15 @@ def load_json(handle):
     return json.load(handle, object_pairs_hook=_no_repeated_key)
 
 
+def check_date(text):
+    """Refuse a report date that is not written as YYYY-MM-DD.
+
+    Python 3.11 and later also read 20260107 and 2026-W02-3 as dates.
+    """
+    if datetime.date.fromisoformat(text).isoformat() != text:
+        raise ValueError("the date %r is not written as YYYY-MM-DD" % text)
+
+
 def normalize(events):
     """Check the events and return them in a stable order."""
     if not isinstance(events, list):
@@ -145,6 +154,7 @@ def write_report(report, out_dir):
 
     Both texts are built before a file is opened, so a report that cannot
     be turned into text (events nested too deep, for one) leaves no file.
+    The indented text grows with the square of the nesting depth.
     """
     text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
     markdown = render_markdown(report)
@@ -169,7 +179,7 @@ def verify(report):
     if not isinstance(report, dict):
         return False
     try:
-        datetime.date.fromisoformat(report.get("report_date"))
+        check_date(report.get("report_date"))
         rebuilt = build_report(report.get("events"), report["report_date"])
         return (json.dumps(report, sort_keys=True)
                 == json.dumps(rebuilt, sort_keys=True))
@@ -199,11 +209,12 @@ def main(argv=None):
     report_date = args.date or datetime.datetime.now(
         datetime.timezone.utc).date().isoformat()
     try:
-        datetime.date.fromisoformat(report_date)
+        check_date(report_date)
         with open(args.events, encoding="utf-8") as handle:
             report = build_report(load_json(handle), report_date)
         paths = write_report(report, args.out)
-    except (OSError, ValueError, RecursionError) as error:
+    # MemoryError: the indented text of a deep event did not fit.
+    except (OSError, ValueError, RecursionError, MemoryError) as error:
         print("evidence_export: %s" % (str(error) or type(error).__name__),
               file=sys.stderr)
         return 2

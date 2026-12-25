@@ -285,9 +285,10 @@ class EvidenceExportTest(unittest.TestCase):
 
     def test_deep_extra_field_leaves_a_whole_report_or_none(self):
         # Deep enough to pass the parser and the hash and to stop the
-        # indented writer on the Python that ran this first. Whatever the
-        # limits are: a report that verifies, or exit 2 and no file.
-        for depth in (990, 2000, 20000):
+        # indented writer on the Python that ran this first. Either way: a
+        # report that verifies, or exit 2 and no file. No deeper than 2000:
+        # the indented report grows with the square of the depth.
+        for depth in (990, 2000):
             for opening, closing in ("[]", ('{"a":', "}")):
                 with self.subTest(depth=depth, opening=opening):
                     events = sample_events()
@@ -306,6 +307,39 @@ class EvidenceExportTest(unittest.TestCase):
                         else:
                             self.assertEqual(status, 2)
                             self.assertEqual(left, [])
+
+    def test_report_text_grows_with_the_square_of_the_depth(self):
+        def size(depth):
+            events = sample_events()
+            events[0]["extra"] = json.loads("[" * depth + "1" + "]" * depth)
+            report = evidence_export.build_report(events, "2026-01-07")
+            return len(json.dumps(report, indent=2, sort_keys=True))
+
+        try:
+            small, large = size(200), size(400)
+        except RecursionError:
+            self.skipTest("this Python stops before a depth of 400")
+        self.assertGreater(large, 3 * small)
+
+    def test_export_that_runs_out_of_memory_leaves_no_file(self):
+        # The report text is built before a file is opened, so memory that
+        # runs out there (a deep extra field, for one) leaves nothing.
+        real = json.dumps
+
+        def dumps(value, **options):
+            if "indent" in options:
+                raise MemoryError()
+            return real(value, **options)
+
+        evidence_export.json.dumps = dumps
+        self.addCleanup(setattr, evidence_export.json, "dumps", real)
+        with tempfile.TemporaryDirectory() as out_dir:
+            status, output, errors, left = self.export(
+                out_dir, json.dumps(sample_events()))
+        self.assertEqual(status, 2)
+        self.assertEqual(output, "")
+        self.assertEqual(errors, "evidence_export: MemoryError\n")
+        self.assertEqual(left, [])
 
     def test_key_named_twice_is_refused(self):
         # json.load keeps the last of two equal keys, so without the check
@@ -417,6 +451,8 @@ class EvidenceExportTest(unittest.TestCase):
         self.assertEqual(copied, [events[0]])
         self.assertNotEqual(report["content_hash"], plain["content_hash"])
         self.assertTrue(evidence_export.verify(report))
+        # The Markdown file shows the six fields only.
+        self.assertNotIn("ticket", evidence_export.render_markdown(report))
         report["events"][report["events"].index(events[0])]["ticket"] = {}
         self.assertFalse(evidence_export.verify(report))
 
@@ -438,6 +474,23 @@ class EvidenceExportTest(unittest.TestCase):
                     [SAMPLE, "--out", out_dir, "--date", "07/01/2026"])
             self.assertEqual(status, 2)
             self.assertEqual(os.listdir(out_dir), [])
+
+    def test_date_in_another_iso_form_is_refused(self):
+        # Python 3.11 and later read these as dates too. The report date is
+        # part of the file name, so one written form is accepted.
+        report = evidence_export.build_report(sample_events(), "2026-01-07")
+        for date in ("20260107", "2026-W02-3"):
+            with self.subTest(date=date):
+                with tempfile.TemporaryDirectory() as out_dir:
+                    errors = io.StringIO()
+                    with contextlib.redirect_stderr(errors):
+                        status = evidence_export.main(
+                            [SAMPLE, "--out", out_dir, "--date", date])
+                    self.assertEqual(status, 2)
+                    self.assertNotIn("Traceback", errors.getvalue())
+                    self.assertEqual(os.listdir(out_dir), [])
+                self.assertFalse(evidence_export.verify(
+                    dict(report, report_date=date)))
 
 
 if __name__ == "__main__":
