@@ -32,16 +32,24 @@ class EventStore:
     The unique key is the guard. Two deliveries of one event can arrive at the
     same moment; a "select, then insert" check lets both through, a unique key
     lets one insert win.
+
+    Make the store on a connection with no open transaction of your own, as
+    for `process_once`: when one is open, RuntimeError is raised and nothing
+    is written. On a connection made with autocommit=False one is always
+    open, so there the table is created and committed together with what
+    was pending.
     """
 
     def __init__(self, connection):
         self.connection = connection
-        with self.connection:
-            self.connection.execute(
-                "CREATE TABLE IF NOT EXISTS webhook_events ("
-                " event_id TEXT PRIMARY KEY,"
-                " received_at INTEGER NOT NULL)"
-            )
+        self._refuse_open_transaction("EventStore creates its table")
+        self.connection.execute(
+            "CREATE TABLE IF NOT EXISTS webhook_events ("
+            " event_id TEXT PRIMARY KEY,"
+            " received_at INTEGER NOT NULL)"
+        )
+        if self._always_open():
+            self.connection.commit()
 
     def process_once(self, event_id, received_at, work):
         """Record `event_id` and run `work` in one database transaction.
@@ -49,8 +57,12 @@ class EventStore:
         Returns False when the id is already recorded. When `work` raises, the
         record is rolled back and the error propagates, so the sender's retry
         is processed instead of being dropped as a duplicate. The same holds
-        when the insert or the commit raises (a locked database, for one):
-        the transaction is rolled back before the error propagates.
+        when a statement of the store raises (the insert or the commit on a
+        locked database, for one): the transaction is rolled back before
+        the error propagates. An insert that is refused for another reason
+        than the unique key (a constraint you added, a `received_at` of
+        None) is such an error, not a duplicate. When the ROLLBACK itself
+        raises, its error propagates and the transaction stays open.
 
         The transaction is opened and closed here with BEGIN, COMMIT and
         ROLLBACK, so the rollback also happens on a connection in autocommit
@@ -72,10 +84,7 @@ class EventStore:
         answered as a duplicate.
         """
         connection = self.connection
-        if connection.in_transaction and not self._always_open():
-            raise RuntimeError(
-                "the connection has an open transaction; process_once"
-                " opens and closes its own")
+        self._refuse_open_transaction("process_once opens and closes its own")
         opened = not connection.in_transaction
         if opened:
             connection.execute("BEGIN")
@@ -90,7 +99,9 @@ class EventStore:
             )
         except sqlite3.IntegrityError:
             self._undo(opened)
-            return False
+            if self._recorded(event_id):
+                return False
+            raise  # another constraint: nothing is recorded, so no duplicate
         except BaseException:
             # A locked database, for one: leave no transaction behind.
             self._undo(opened)
@@ -102,13 +113,13 @@ class EventStore:
                 self._forget(event_id)
             raise
         try:
-            connection.execute("RELEASE webhook_event")
-        except sqlite3.OperationalError:
-            self._forget(event_id)
-            raise RuntimeError(
-                "work must not commit or roll back on the store's"
-                " connection; the event is left for a retry") from None
-        try:
+            try:
+                connection.execute("RELEASE webhook_event")
+            except sqlite3.OperationalError:
+                self._forget(event_id)
+                raise RuntimeError(
+                    "work must not commit or roll back on the store's"
+                    " connection; the event is left for a retry") from None
             self._end("COMMIT")
         except BaseException:
             # A locked database again: a reader on another connection lets
@@ -117,6 +128,16 @@ class EventStore:
                 self._end("ROLLBACK")
             raise
         return True
+
+    def _refuse_open_transaction(self, why):
+        if self.connection.in_transaction and not self._always_open():
+            raise RuntimeError(
+                "the connection has an open transaction; " + why)
+
+    def _recorded(self, event_id):
+        return self.connection.execute(
+            "SELECT 1 FROM webhook_events WHERE event_id = ?",
+            (event_id,)).fetchone() is not None
 
     def _always_open(self):
         # True for sqlite3.connect(..., autocommit=False), where commit()
@@ -134,7 +155,8 @@ class EventStore:
     def _undo(self, opened):
         """Roll the insert back, and the transaction when it was opened here.
 
-        False when the savepoint is gone.
+        False when the savepoint is gone. Any other error ends the whole
+        transaction, the caller's pending work included, and propagates.
         """
         try:
             self.connection.execute("ROLLBACK TO webhook_event")
@@ -142,6 +164,10 @@ class EventStore:
             undone = True
         except sqlite3.OperationalError:
             undone = False
+        except BaseException:
+            if self.connection.in_transaction:
+                self._end("ROLLBACK")
+            raise
         if opened and self.connection.in_transaction:
             self._end("ROLLBACK")
         return undone

@@ -22,11 +22,12 @@ class FailingConnection(sqlite3.Connection):
     """Raises once, in place of the first statement that starts with `fail_on`."""
 
     fail_on = None
+    error = sqlite3.OperationalError
 
     def _maybe_fail(self, statement):
         if self.fail_on and statement.startswith(self.fail_on):
             self.fail_on = None
-            raise sqlite3.OperationalError("injected failure")
+            raise self.error("injected failure")
 
     def execute(self, statement, *parameters):
         self._maybe_fail(statement)
@@ -462,6 +463,103 @@ class WebhookHandlerTest(unittest.TestCase):
                 self.assertEqual(self.recorded(), ["evt_1"])
                 self.assertEqual(self.notes(), ["half"])
                 self.assertEqual(self.deliver(), (200, "duplicate"))
+
+    def test_error_that_is_not_operational_leaves_no_transaction(self):
+        # sqlite3 raises DatabaseError itself for a damaged file, for one.
+        # The store's own cleanup must not depend on the class of the error.
+        def fail(event):
+            raise RuntimeError("downstream is down")
+
+        cases = (("RELEASE", "evt_2", None, sqlite3.DatabaseError),
+                 ("ROLLBACK TO", "evt_1", None, sqlite3.DatabaseError),
+                 ("ROLLBACK TO", "evt_2", fail, sqlite3.DatabaseError),
+                 ("RELEASE", "evt_2", None, KeyboardInterrupt))
+        for mode in MODES:
+            always_open = mode.get("autocommit") is False
+            for statement, event_id, process, error in cases:
+                with self.subTest(mode=mode, statement=statement,
+                                  event_id=event_id, error=error):
+                    self.connect(mode, factory=FailingConnection)
+                    self.deliver(event_id="evt_1")
+                    self.connection.error = error
+                    self.connection.fail_on = statement
+                    with self.assertRaises(error) as caught:
+                        self.deliver(event_id=event_id, process=process)
+                    self.assertIn("injected", str(caught.exception))
+                    self.assertEqual(
+                        self.connection.in_transaction, always_open)
+                    self.drop_pending()
+                    self.assertEqual(self.recorded(), ["evt_1"])
+                    self.assertEqual(
+                        self.deliver(event_id="evt_1"), (200, "duplicate"))
+                    self.assertEqual(
+                        self.deliver(event_id="evt_2"), (200, "processed"))
+
+    def test_refused_insert_that_is_no_duplicate_is_an_error(self):
+        # Only the unique key means "already recorded". Another refusal
+        # answered as a duplicate would drop an event that is not recorded.
+        for mode in MODES:
+            always_open = mode.get("autocommit") is False
+            with self.subTest(mode=mode):
+                self.connect(mode)
+                ran = []
+                with self.assertRaises(sqlite3.IntegrityError) as caught:
+                    self.store.process_once(
+                        "evt_1", None, lambda: ran.append("work"))
+                self.assertIn("NOT NULL", str(caught.exception))
+                self.assertEqual(ran, [])
+                self.assertEqual(self.connection.in_transaction, always_open)
+                # A rule that the adapter added to the table.
+                self.connection.execute(
+                    "CREATE TRIGGER no_test_events BEFORE INSERT ON"
+                    " webhook_events WHEN NEW.event_id LIKE 'test_%' BEGIN"
+                    " SELECT RAISE(ABORT, 'test events are refused'); END")
+                if always_open:
+                    self.connection.commit()
+                with self.assertRaises(sqlite3.IntegrityError) as caught:
+                    self.deliver(event_id="test_1")
+                self.assertIn("test events", str(caught.exception))
+                self.assertEqual(self.connection.in_transaction, always_open)
+                self.drop_pending()
+                self.assertEqual(self.seen, [])
+                self.assertEqual(self.recorded(), [])
+                self.assertEqual(self.deliver(), (200, "processed"))
+                self.assertEqual(self.deliver(), (200, "duplicate"))
+
+    def test_store_is_made_without_an_open_transaction_of_the_caller(self):
+        def tables(connection):
+            rows = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+                " ORDER BY name")
+            return [row[0] for row in rows]
+
+        for mode in MODES:
+            always_open = mode.get("autocommit") is False
+            with self.subTest(mode=mode):
+                self.connection = sqlite3.connect(":memory:", **mode)
+                self.addCleanup(self.connection.close)
+                self.connection.execute("CREATE TABLE app (note TEXT)")
+                if always_open:
+                    self.connection.commit()
+                if not self.connection.in_transaction:
+                    self.connection.execute("BEGIN")
+                self.connection.execute("INSERT INTO app VALUES ('pending')")
+                if always_open:
+                    # The store cannot tell, and commits with its table.
+                    webhook_handler.EventStore(self.connection)
+                    self.drop_pending()
+                    self.assertEqual(self.notes(), ["pending"])
+                    self.assertEqual(
+                        tables(self.connection), ["app", "webhook_events"])
+                    continue
+                with self.assertRaises(RuntimeError) as caught:
+                    webhook_handler.EventStore(self.connection)
+                self.assertIn("open transaction", str(caught.exception))
+                self.assertTrue(self.connection.in_transaction)
+                self.assertEqual(self.notes(), ["pending"])
+                self.connection.execute("ROLLBACK")
+                self.assertEqual(self.notes(), [])
+                self.assertEqual(tables(self.connection), ["app"])
 
     def test_payload_without_an_id_is_refused(self):
         status, reason = self.deliver(body=b'{"type": "payment.settled"}')
