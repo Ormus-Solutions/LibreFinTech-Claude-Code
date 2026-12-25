@@ -391,8 +391,8 @@ class LedgerSchemaTest(unittest.TestCase):
 
     def test_connection_can_switch_two_kinds_of_rule_off(self):
         # Also written down there: the CHECK rules and the foreign keys
-        # hold only while no connection switches them off. The triggers
-        # have no such switch.
+        # hold only while no connection switches them off. No pragma
+        # switches the triggers off; the test below shows what does.
         transaction_id = self.posted_deposit()
         self.db.execute("PRAGMA ignore_check_constraints = ON")
         self.draft("off-1", [(1, "debit", 10.5, "USD")])
@@ -403,6 +403,25 @@ class LedgerSchemaTest(unittest.TestCase):
         self.refused("append-only", "DELETE FROM entries")
         self.refused("immutable", "DELETE FROM transactions WHERE id = ?",
                      (transaction_id,))
+
+    @unittest.skipUnless(hasattr(sqlite3.Connection, "setconfig"),
+                         "Connection.setconfig needs Python 3.12")
+    def test_connection_can_switch_the_triggers_off(self):
+        # Through SQLite's C API, not through SQL: after it, this
+        # connection changes and removes posted rows.
+        transaction_id = self.posted_deposit()
+        self.db.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+        self.db.execute("UPDATE entries SET amount_minor = 1")
+        self.db.execute(
+            "UPDATE transactions SET description = 'x' WHERE id = ?",
+            (transaction_id,))
+        self.db.execute("DELETE FROM entries")
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM entries").fetchone()[0], 0)
+        self.db.rollback()
+        self.db.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, True)
+        self.refused("append-only", "DELETE FROM entries")
+        self.assertEqual(self.balance(1), 1500)
 
     def test_correction_is_a_reversing_transaction(self):
         self.posted_deposit()

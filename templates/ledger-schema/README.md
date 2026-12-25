@@ -29,14 +29,14 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 27 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update, a delete or a replace of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
+It runs 28 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update, a delete or a replace of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
 
 ## What it does not cover
 
 - A chart of accounts, account types, or normal balances per account type.
 - Currency conversion. A transaction with two currencies must balance in each one; an exchange needs its own accounts and rate handling.
 - Accounting periods, period close, and reporting.
-- Access control. The triggers stop a change through SQL; a person who can alter the schema can drop them. Limit who holds that right in your database. A connection can also switch off the `CHECK` rules (`PRAGMA ignore_check_constraints = ON`) and the foreign keys (`PRAGMA foreign_keys = OFF`) for itself; the triggers have no such switch.
+- Access control. The triggers stop a change through SQL; a person who can alter the schema can drop them. Limit who holds that right in your database. A connection can also switch off the `CHECK` rules (`PRAGMA ignore_check_constraints = ON`) and the foreign keys (`PRAGMA foreign_keys = OFF`) for itself; the triggers have no pragma, but a connection can switch them off for itself through SQLite's C API (`SQLITE_DBCONFIG_ENABLE_TRIGGER`; `Connection.setconfig` in Python 3.12 and later). So the rules hold for the connections that leave these switches alone.
 - Totals past the 64-bit integer limit (9223372036854775807 minor units). SQLite's `SUM` then raises `integer overflow`: such a transaction is not posted, and once the posted entries of one account pass the limit, neither the balance of that account nor the whole view can be read. Cap the amounts in your application.
 - Performance at scale: partitioning, balance snapshots, archiving.
 
