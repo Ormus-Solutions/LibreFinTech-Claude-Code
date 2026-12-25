@@ -12,8 +12,8 @@ A payment provider sends the same event more than once, and anyone can post to a
 
    Two rules come with that transaction, and the test covers both:
 
-   - Give `EventStore` a connection with no open transaction of your own. When one is open, `handle()` raises `RuntimeError` before it writes anything, and your pending work stays as it was. A connection made with `autocommit=False` (Python 3.12 and later) always has a transaction open, so the store cannot tell: there a duplicate undoes only its own insert, and a new event commits what was pending.
-   - Your work must not commit or roll back on that connection (`with connection:` commits). When it does, the store deletes the event id again, so the retry is processed: an error from your work propagates, and work that returned gets a `RuntimeError`. What your work committed itself stays committed, so the retry runs it again.
+   - Give `EventStore` a connection with no open transaction of your own. When one is open, `handle()` raises `RuntimeError` before it writes anything, and your pending work stays as it was. A connection made with `autocommit=False` (Python 3.12 and later) always has a transaction open, so the store cannot tell: there a duplicate undoes only its own insert, a new event commits what was pending, and a commit that fails rolls back what was pending.
+   - Your work must not commit or roll back on that connection (`with connection:` commits). When it does, the store deletes the event id again, so the retry is processed: an error from your work propagates, and work that returned gets a `RuntimeError`. What your work committed itself stays committed, so the retry runs it again. One case is left open: when that delete fails as well (the database is locked at that moment), its error propagates and the event id stays recorded, so the retry is answered as a duplicate.
 
 `handle(...)` returns a status and a reason: `(200, "processed")`, `(200, "duplicate")`, or `400` with `bad signature`, `stale timestamp`, `bad timestamp`, `bad payload` or `missing signature headers`.
 
@@ -25,7 +25,7 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 20 tests: 19 against an in-memory SQLite database and one against database files in a temporary folder. No network, no account, nothing to install.
+It runs 27 tests: 23 against an in-memory SQLite database and four against database files in a temporary folder. No network, no account, nothing to install.
 
 ## Adapt it
 
@@ -41,6 +41,6 @@ It runs 20 tests: 19 against an in-memory SQLite database and one against databa
 - Secret rotation, more than one active secret, or a provider's own signature format.
 - Event ordering. Events can arrive out of order; the handler does not sort them.
 - Deleting old rows from the event table.
-- Waiting for a lock. When another connection holds the database, the insert raises `sqlite3.OperationalError` (`database is locked`) once the connection's timeout has passed. The store leaves no transaction open on your connection, so the provider's retry is processed.
+- Waiting for a lock. When another connection holds the database, the store raises `sqlite3.OperationalError` (`database is locked`) once the connection's timeout has passed: at the insert when the other connection is writing, at the commit when it is reading (in SQLite's default journal mode). In both cases the store rolls its transaction back first, so nothing of the event stays recorded, no transaction of the store stays open on your connection, and the provider's retry is processed. On an `autocommit=False` connection that rollback takes your pending work with it when the commit failed.
 
 `__init__.py` is empty. It is there so that `python3 -m unittest discover -s templates -p 'test_*.py'` from the repository root finds this folder's test.
