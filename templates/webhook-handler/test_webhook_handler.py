@@ -5,6 +5,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -13,37 +14,44 @@ import webhook_handler  # noqa: E402
 
 SECRET = b"test_secret"
 NOW = 1_700_000_000
-MODES = [{}, {"isolation_level": None}]
-if sys.version_info >= (3, 12):
-    MODES += [{"autocommit": True}, {"autocommit": False}]
+TIMEOUT = 0.05  # seconds a connection waits for a lock in these tests
 
 
-class FailingConnection(sqlite3.Connection):
-    """Raises once, in place of the first statement that starts with `fail_on`."""
+class FailingRollbackStore(webhook_handler.EventStore):
+    """A store whose next ROLLBACK raises instead of rolling back."""
 
-    fail_on = None
-    error = sqlite3.OperationalError
+    fail_next_rollback = False
 
-    def _maybe_fail(self, statement):
-        if self.fail_on and statement.startswith(self.fail_on):
-            self.fail_on = None
-            raise self.error("injected failure")
-
-    def execute(self, statement, *parameters):
-        self._maybe_fail(statement)
-        return super().execute(statement, *parameters)
-
-    def commit(self):
-        self._maybe_fail("COMMIT")
-        return super().commit()
+    def _rollback(self):
+        if self.fail_next_rollback:
+            self.fail_next_rollback = False
+            raise sqlite3.OperationalError("disk I/O error")
+        super()._rollback()
 
 
 class WebhookHandlerTest(unittest.TestCase):
     def setUp(self):
-        self.connection = sqlite3.connect(":memory:")
-        self.addCleanup(self.connection.close)
-        self.store = webhook_handler.EventStore(self.connection)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "events.db")
+        self.store = self.open_store()
+        # A second connection, as another process has one: it reads what is
+        # committed, and holds the locks in the lock tests.
+        self.other = sqlite3.connect(
+            self.path, timeout=TIMEOUT, isolation_level=None)
+        self.addCleanup(self.other.close)
+        self.other.execute("CREATE TABLE app (note TEXT)")
         self.seen = []
+
+    def open_store(self, cls=webhook_handler.EventStore, path=None):
+        store = cls(path or self.path, timeout=TIMEOUT)
+        self.addCleanup(store.close)
+        return store
+
+    def apply(self, event, connection):
+        """The work of these tests: one row, written through the store."""
+        self.seen.append(event)
+        connection.execute("INSERT INTO app VALUES (?)", (event["id"],))
 
     def deliver(self, event_id="evt_1", timestamp=None, signature=None,
                 body=None, process=None, store=None):
@@ -55,12 +63,26 @@ class WebhookHandlerTest(unittest.TestCase):
             signature = webhook_handler.sign(SECRET, timestamp, body)
         return webhook_handler.handle(
             SECRET, store or self.store, timestamp, signature, body,
-            process or self.seen.append, now=NOW)
+            process or self.apply, now=NOW)
 
     def recorded(self):
-        rows = self.connection.execute(
+        rows = self.other.execute(
             "SELECT event_id FROM webhook_events ORDER BY event_id")
         return [row[0] for row in rows]
+
+    def applied(self):
+        rows = self.other.execute("SELECT note FROM app ORDER BY rowid")
+        return [row[0] for row in rows]
+
+    def assert_left_for_a_retry(self):
+        """Nothing of evt_1 is committed, and its retry is processed once."""
+        self.assertFalse(self.store.connection.in_transaction)
+        self.assertEqual(self.recorded(), [])
+        self.assertEqual(self.applied(), [])
+        self.assertEqual(self.deliver(), (200, "processed"))
+        self.assertEqual(self.deliver(), (200, "duplicate"))
+        self.assertEqual(self.recorded(), ["evt_1"])
+        self.assertEqual(self.applied(), ["evt_1"])
 
     def test_valid_signature_is_accepted(self):
         self.assertEqual(self.deliver(), (200, "processed"))
@@ -145,421 +167,468 @@ class WebhookHandlerTest(unittest.TestCase):
         self.assertEqual(self.deliver(), (200, "duplicate"))
         self.assertEqual(len(self.seen), 1)
         self.assertEqual(self.recorded(), ["evt_1"])
+        self.assertEqual(self.applied(), ["evt_1"])
+        self.assertFalse(self.store.connection.in_transaction)
 
     def test_store_refuses_a_second_row_for_one_event_id(self):
         self.deliver()
         with self.assertRaises(sqlite3.IntegrityError):
-            self.connection.execute(
+            self.other.execute(
                 "INSERT INTO webhook_events VALUES ('evt_1', 0)")
 
-    def test_failed_processing_leaves_the_event_for_a_retry(self):
-        def fail(event):
-            raise RuntimeError("downstream is down")
+    def test_store_opens_its_own_connection_in_one_mode(self):
+        self.assertIsNone(self.store.connection.isolation_level)
+        self.assertFalse(self.store.connection.in_transaction)
+        # There is no way to hand it a connection in another mode, or one
+        # with an open transaction.
+        connection = sqlite3.connect(":memory:")
+        self.addCleanup(connection.close)
+        with self.assertRaises(TypeError):
+            webhook_handler.EventStore(connection)
 
-        with self.assertRaises(RuntimeError):
-            self.deliver(process=fail)
-        self.assertEqual(self.recorded(), [])
-        self.assertEqual(self.deliver(), (200, "processed"))
-        self.assertEqual(len(self.seen), 1)
+    def test_store_sends_begin_immediate_commit_and_rollback(self):
+        sent = []
+        self.store.connection.set_trace_callback(sent.append)
+        self.deliver()
+        self.assertEqual(sent[0], "BEGIN IMMEDIATE")
+        self.assertEqual(
+            [statement.split()[0] for statement in sent[1:]],
+            ["INSERT", "INSERT", "SELECT", "COMMIT"])
+        del sent[:]
+        self.deliver()
+        self.assertEqual(sent[0], "BEGIN IMMEDIATE")
+        self.assertEqual(
+            [statement.split()[0] for statement in sent[1:]],
+            ["INSERT", "SELECT", "ROLLBACK"])
 
-    def test_failed_processing_is_rolled_back_in_each_connection_mode(self):
-        def fail(event):
-            raise RuntimeError("downstream is down")
+    def test_work_and_record_are_committed_together(self):
+        inside = []
 
-        for mode in MODES:
-            with self.subTest(mode=mode):
-                self.connection = sqlite3.connect(":memory:", **mode)
-                self.addCleanup(self.connection.close)
-                self.store = webhook_handler.EventStore(self.connection)
-                self.seen = []
-                with self.assertRaises(RuntimeError):
-                    self.deliver(process=fail)
+        def process(event, connection):
+            self.apply(event, connection)
+            inside.append((connection is self.store.connection,
+                           connection.in_transaction,
+                           self.recorded(), self.applied()))
+
+        self.assertEqual(self.deliver(process=process), (200, "processed"))
+        # During the work the transaction is open and nothing is committed.
+        self.assertEqual(inside, [(True, True, [], [])])
+        self.assertEqual(self.recorded(), ["evt_1"])
+        self.assertEqual(self.applied(), ["evt_1"])
+
+    def test_work_that_raises_leaves_the_event_for_a_retry(self):
+        for error in (RuntimeError, KeyboardInterrupt):
+            with self.subTest(error=error.__name__):
+                def fail(event, connection):
+                    self.apply(event, connection)
+                    raise error("downstream is down")
+
+                with self.assertRaises(error):
+                    self.deliver(event_id="evt_x", process=fail)
+                self.assertFalse(self.store.connection.in_transaction)
                 self.assertEqual(self.recorded(), [])
-                self.assertEqual(self.deliver(), (200, "processed"))
-                self.assertEqual(self.deliver(), (200, "duplicate"))
-                self.assertEqual(len(self.seen), 1)
+                self.assertEqual(self.applied(), [])
+        self.assert_left_for_a_retry()
+
+    def test_begin_on_a_locked_database_leaves_the_event_for_a_retry(self):
+        # Another connection is writing. BEGIN IMMEDIATE asks for the write
+        # lock first, so the lock is met there and not at the insert.
+        self.other.execute("BEGIN IMMEDIATE")
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            self.deliver()
+        self.assertIn("locked", str(caught.exception))
+        self.assertEqual(self.seen, [])
+        self.other.execute("ROLLBACK")
+        self.assert_left_for_a_retry()
+
+    def test_commit_on_a_locked_database_leaves_the_event_for_a_retry(self):
+        # Another connection is reading (SQLite's default journal mode): the
+        # insert and the work go through, and the COMMIT is stopped.
+        self.other.execute("BEGIN")
+        self.other.execute("SELECT * FROM app").fetchall()
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            self.deliver()
+        self.assertIn("locked", str(caught.exception))
+        self.assertEqual(len(self.seen), 1)
+        self.other.execute("ROLLBACK")
+        self.assert_left_for_a_retry()
+        self.assertEqual(len(self.seen), 2)
+
+    def test_work_cannot_end_the_transaction(self):
+        attempts = {
+            "COMMIT": lambda c: c.execute("COMMIT"),
+            "commit": lambda c: c.execute("commit"),
+            "END": lambda c: c.execute("END"),
+            "ROLLBACK": lambda c: c.execute("ROLLBACK"),
+            "BEGIN": lambda c: c.execute("BEGIN"),
+            "connection.commit()": lambda c: c.commit(),
+            "connection.rollback()": lambda c: c.rollback(),
+            "with connection:": lambda c: c.__exit__(None, None, None),
+            "connection.executescript()":
+                lambda c: c.executescript("INSERT INTO app VALUES ('s');"),
+        }
+        # The store ran COMMIT and ROLLBACK itself before: the same text
+        # from the work must be refused all the same.
+        self.assertEqual(self.deliver(event_id="evt_0"), (200, "processed"))
+        self.assertEqual(self.deliver(event_id="evt_0"), (200, "duplicate"))
+        for name, attempt in attempts.items():
+            with self.subTest(attempt=name):
+                def process(event, connection):
+                    self.apply(event, connection)
+                    attempt(connection)
+
+                with self.assertRaises(sqlite3.DatabaseError) as caught:
+                    self.deliver(process=process)
+                self.assertIn("not authorized", str(caught.exception))
+                self.assertFalse(self.store.connection.in_transaction)
+                self.assertEqual(self.recorded(), ["evt_0"])
+                self.assertEqual(self.applied(), ["evt_0"])
+        self.assertEqual(self.deliver(), (200, "processed"))
+        self.assertEqual(self.deliver(), (200, "duplicate"))
+        self.assertEqual(self.applied(), ["evt_0", "evt_1"])
+
+    def test_work_that_swallows_the_refusal_is_committed_whole(self):
+        def process(event, connection):
+            self.apply(event, connection)
+            for statement in ("COMMIT", "ROLLBACK"):
+                with self.assertRaises(sqlite3.DatabaseError):
+                    connection.execute(statement)
+            connection.execute("INSERT INTO app VALUES ('after')")
+
+        self.assertEqual(self.deliver(process=process), (200, "processed"))
+        self.assertEqual(self.recorded(), ["evt_1"])
+        self.assertEqual(self.applied(), ["evt_1", "after"])
+        self.assertEqual(self.deliver(process=process), (200, "duplicate"))
+        self.assertEqual(self.applied(), ["evt_1", "after"])
+
+    def test_savepoint_of_the_work_cannot_reach_the_record(self):
+        # The store has no savepoint, so any name is the work's own. The
+        # names here are the ones a store could have used.
+        for name in ("webhook_event", "webhook_events", "s"):
+            with self.subTest(savepoint=name, work="raises"):
+                def fail(event, connection):
+                    self.apply(event, connection)
+                    connection.execute("SAVEPOINT " + name)
+                    connection.execute("INSERT INTO app VALUES ('B')")
+                    raise ValueError("failed inside its savepoint")
+
+                with self.assertRaises(ValueError):
+                    self.deliver(event_id="evt_x", process=fail)
+                self.assertFalse(self.store.connection.in_transaction)
+                self.assertEqual(self.recorded(), [])
+                self.assertEqual(self.applied(), [])
+                # The next new event commits nothing of the failed one.
+                self.assertEqual(
+                    self.deliver(event_id="evt_y_" + name), (200, "processed"))
+                self.assertEqual(self.recorded(), ["evt_y_" + name])
+                self.assertEqual(self.applied(), ["evt_y_" + name])
+                self.other.execute("DELETE FROM webhook_events")
+                self.other.execute("DELETE FROM app")
+            with self.subTest(savepoint=name, work="rolls back to it"):
+                def process(event, connection):
+                    self.apply(event, connection)
+                    connection.execute("SAVEPOINT " + name)
+                    connection.execute("INSERT INTO app VALUES ('B')")
+                    connection.execute("ROLLBACK TO " + name)
+                    connection.execute("RELEASE " + name)
+
+                self.assertEqual(
+                    self.deliver(process=process), (200, "processed"))
+                self.assertEqual(
+                    self.deliver(process=process), (200, "duplicate"))
                 self.assertEqual(self.recorded(), ["evt_1"])
+                self.assertEqual(self.applied(), ["evt_1"])
+                self.other.execute("DELETE FROM webhook_events")
+                self.other.execute("DELETE FROM app")
 
-    def connect(self, mode, path=":memory:", **options):
-        self.connection = sqlite3.connect(path, **mode, **options)
-        self.addCleanup(self.connection.close)
-        self.store = webhook_handler.EventStore(self.connection)
-        self.seen = []
-        self.connection.execute("CREATE TABLE app (note TEXT)")
-        if self.connection.in_transaction:
-            self.end("COMMIT")
+    def test_statement_that_rolls_back_by_itself_ends_the_work(self):
+        self.other.execute("CREATE TABLE once (n INTEGER PRIMARY KEY)")
+        self.other.execute("INSERT INTO once VALUES (1)")
+        self.other.execute(
+            "CREATE TRIGGER no_two BEFORE INSERT ON once WHEN NEW.n = 2"
+            " BEGIN SELECT RAISE(ROLLBACK, 'two is refused'); END")
+        for statement in ("INSERT OR ROLLBACK INTO once VALUES (1)",
+                          "INSERT INTO once VALUES (2)"):
+            for catches in (False, True):
+                with self.subTest(statement=statement, catches=catches):
+                    refused = []
 
-    def end(self, statement):
-        # A connection with autocommit=False is ended through its methods.
-        if getattr(self.connection, "autocommit", None) is False:
-            if statement == "COMMIT":
-                self.connection.commit()
-            else:
-                self.connection.rollback()
-        else:
-            self.connection.execute(statement)
+                    def process(event, connection):
+                        self.apply(event, connection)
+                        try:
+                            connection.execute(statement)
+                        except sqlite3.IntegrityError:
+                            if not catches:
+                                raise
+                        # The transaction is gone: without the refusal
+                        # this row would be committed at once.
+                        # The first is the text `apply` ran before, so
+                        # a statement kept compiled would slip through.
+                        for late in ("INSERT INTO app VALUES (?)",
+                                     "SELECT ? FROM app", "BEGIN -- ?"):
+                            with self.assertRaises(
+                                    sqlite3.DatabaseError) as caught:
+                                connection.execute(late, ("late",))
+                            refused.append(str(caught.exception))
 
-    def drop_pending(self):
-        if self.connection.in_transaction:
-            self.end("ROLLBACK")
+                    error = RuntimeError if catches else sqlite3.IntegrityError
+                    with self.assertRaises(error):
+                        self.deliver(process=process)
+                    self.assertEqual(
+                        refused, ["not authorized"] * 3 if catches else [])
+                    self.assertFalse(self.store.connection.in_transaction)
+                    self.assertEqual(self.recorded(), [])
+                    self.assertEqual(self.applied(), [])
+        self.assert_left_for_a_retry()
 
-    def notes(self):
-        rows = self.connection.execute("SELECT note FROM app ORDER BY note")
-        return [row[0] for row in rows]
+    def test_work_cannot_change_the_store_table(self):
+        self.other.execute("CREATE TABLE webhook_events_log (note TEXT)")
+        statements = (
+            "DELETE FROM webhook_events",
+            "DELETE FROM WEBHOOK_EVENTS WHERE event_id = 'evt_0'",
+            "UPDATE webhook_events SET event_id = 'evt_9'",
+            "INSERT INTO webhook_events VALUES ('evt_9', 0)",
+            "INSERT OR REPLACE INTO webhook_events VALUES ('evt_0', 0)",
+            "DROP TABLE webhook_events",
+            "ALTER TABLE webhook_events RENAME TO moved",
+            "CREATE INDEX i ON webhook_events (received_at)",
+            "CREATE TRIGGER t AFTER INSERT ON webhook_events BEGIN"
+            " DELETE FROM webhook_events; END",
+            "CREATE TEMP TRIGGER t AFTER INSERT ON webhook_events BEGIN"
+            " DELETE FROM webhook_events; END",
+        )
+        self.assertEqual(self.deliver(event_id="evt_0"), (200, "processed"))
+        for statement in statements:
+            with self.subTest(statement=statement):
+                def process(event, connection):
+                    self.apply(event, connection)
+                    connection.execute(statement)
 
-    def test_work_that_commits_and_then_fails_leaves_the_event(self):
-        # `with connection:` commits on the store's connection, so the
-        # record is committed with it before the work fails.
-        self.connect({})
+                with self.assertRaises(sqlite3.DatabaseError) as caught:
+                    self.deliver(process=process)
+                self.assertIn("not authorized", str(caught.exception))
+                self.assertFalse(self.store.connection.in_transaction)
+                self.assertEqual(self.recorded(), ["evt_0"])
+                self.assertEqual(self.applied(), ["evt_0"])
 
-        def commit_then_fail(event):
-            with self.connection:
-                self.connection.execute("INSERT INTO app VALUES ('half')")
-            raise RuntimeError("downstream is down")
+        def process(event, connection):
+            # Reading the table, and writing a table of the work whose name
+            # only starts like the store's, are allowed.
+            self.apply(event, connection)
+            rows = connection.execute(
+                "SELECT event_id FROM webhook_events ORDER BY event_id")
+            connection.execute(
+                "INSERT INTO webhook_events_log VALUES (?)",
+                (",".join(row[0] for row in rows),))
+
+        self.assertEqual(self.deliver(process=process), (200, "processed"))
+        self.assertEqual(self.recorded(), ["evt_0", "evt_1"])
+        self.assertEqual(
+            self.other.execute("SELECT note FROM webhook_events_log")
+            .fetchall(), [("evt_0,evt_1",)])
+
+    def test_work_cannot_call_the_store_again(self):
+        def process(event, connection):
+            self.apply(event, connection)
+            self.deliver(event_id="evt_2")
+
+        with self.assertRaises(sqlite3.DatabaseError) as caught:
+            self.deliver(process=process)
+        self.assertIn("not authorized", str(caught.exception))
+        self.assert_left_for_a_retry()
+
+    def test_work_that_closes_the_connection_ends_the_store(self):
+        def process(event, connection):
+            self.apply(event, connection)
+            connection.close()
+
+        with self.assertRaises(sqlite3.ProgrammingError):
+            self.deliver(process=process)
+        self.assertEqual(self.recorded(), [])
+        self.assertEqual(self.applied(), [])
+        with self.assertRaises(sqlite3.ProgrammingError):
+            self.deliver()
+        self.store = self.open_store()
+        self.assert_left_for_a_retry()
+
+    def test_check_after_the_work_when_the_authorizer_is_replaced(self):
+        # Only a work that takes the store's authorizer off the connection
+        # gets this far. The check after the work is what is left then.
+        def deletes_the_record(event, connection):
+            self.apply(event, connection)
+            connection.set_authorizer(None)
+            connection.execute("DELETE FROM webhook_events")
+
+        def rolls_back(event, connection):
+            self.apply(event, connection)
+            connection.set_authorizer(None)
+            connection.execute("ROLLBACK")
+
+        def rolls_back_and_begins(event, connection):
+            self.apply(event, connection)
+            connection.set_authorizer(None)
+            connection.execute("ROLLBACK")
+            connection.execute("BEGIN")
+            connection.execute("INSERT INTO app VALUES ('second')")
+
+        def drops_the_table(event, connection):
+            self.apply(event, connection)
+            connection.set_authorizer(None)
+            connection.execute("DROP TABLE webhook_events")
+
+        for process, error in ((deletes_the_record, RuntimeError),
+                               (rolls_back, RuntimeError),
+                               (rolls_back_and_begins, RuntimeError),
+                               (drops_the_table, sqlite3.OperationalError)):
+            with self.subTest(work=process.__name__):
+                with self.assertRaises(error):
+                    self.deliver(event_id="evt_x", process=process)
+                self.assertFalse(self.store.connection.in_transaction)
+                self.assertEqual(self.recorded(), [])
+                self.assertEqual(self.applied(), [])
+        # The authorizer is the store's again for the next event.
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.deliver(process=lambda event, c: c.execute("COMMIT"))
+        self.assert_left_for_a_retry()
+
+    def test_commit_of_a_work_that_replaced_the_authorizer_stays(self):
+        # The one thing the check cannot undo, as the README says.
+        def commits(event, connection):
+            self.apply(event, connection)
+            connection.set_authorizer(None)
+            connection.execute("COMMIT")
+
+        def commits_and_fails(event, connection):
+            commits(event, connection)
+            raise ValueError("failed after its own commit")
 
         with self.assertRaises(RuntimeError) as caught:
-            self.deliver(process=commit_then_fail)
-        self.assertEqual(str(caught.exception), "downstream is down")
-        self.assertEqual(self.recorded(), [])
-        self.assertFalse(self.connection.in_transaction)
-        self.assertEqual(self.deliver(), (200, "processed"))
-        self.assertEqual(self.recorded(), ["evt_1"])
-
-    def test_work_that_ends_the_transaction_is_left_for_a_retry(self):
-        def fail_after(statement):
-            def work(event):
-                self.connection.execute("INSERT INTO app VALUES ('half')")
-                self.end(statement)
-                raise RuntimeError("downstream is down")
-            return work
-
-        def return_after(statement):
-            def work(event):
-                self.connection.execute("INSERT INTO app VALUES ('half')")
-                self.end(statement)
-            return work
-
-        for mode in MODES:
-            for statement in ("COMMIT", "ROLLBACK"):
-                kept = ["half"] if statement == "COMMIT" else []
-                with self.subTest(mode=mode, statement=statement, ends="raise"):
-                    self.connect(mode)
-                    with self.assertRaises(RuntimeError) as caught:
-                        self.deliver(process=fail_after(statement))
-                    self.assertEqual(str(caught.exception),
-                                     "downstream is down")
-                    self.drop_pending()
-                    self.assertEqual(self.recorded(), [])
-                    self.assertEqual(self.notes(), kept)
-                    self.assertEqual(self.deliver(), (200, "processed"))
-                with self.subTest(mode=mode, statement=statement, ends="return"):
-                    self.connect(mode)
-                    with self.assertRaises(RuntimeError) as caught:
-                        self.deliver(process=return_after(statement))
-                    self.assertIn("must not commit or roll back",
-                                  str(caught.exception))
-                    self.drop_pending()
-                    self.assertEqual(self.recorded(), [])
-                    self.assertEqual(self.notes(), kept)
-                    self.assertEqual(self.deliver(), (200, "processed"))
-                    self.assertEqual(self.deliver(), (200, "duplicate"))
-
-    def test_open_transaction_of_the_caller_is_refused(self):
-        for mode in ({}, {"isolation_level": None}):
-            for event_id in ("evt_1", "evt_2"):
-                with self.subTest(mode=mode, event_id=event_id):
-                    self.connect(mode)
-                    self.deliver(event_id="evt_1")
-                    if not self.connection.in_transaction:
-                        self.connection.execute("BEGIN")
-                    self.connection.execute(
-                        "INSERT INTO app VALUES ('pending')")
-                    with self.assertRaises(RuntimeError) as caught:
-                        self.deliver(event_id=event_id)
-                    self.assertIn("open transaction", str(caught.exception))
-                    self.assertEqual(len(self.seen), 1)
-                    self.assertTrue(self.connection.in_transaction)
-                    self.assertEqual(self.notes(), ["pending"])
-                    self.connection.execute("ROLLBACK")
-                    self.assertEqual(self.notes(), [])
-                    self.assertEqual(self.recorded(), ["evt_1"])
-
-    @unittest.skipIf(sys.version_info < (3, 12), "autocommit needs 3.12")
-    def test_pending_work_where_a_transaction_is_always_open(self):
-        # With autocommit=False sqlite3 keeps a transaction open, so the
-        # store cannot tell whether the caller has pending work in it.
-        self.connect({"autocommit": False})
-        self.deliver(event_id="evt_1")
-        self.assertTrue(self.connection.in_transaction)
-        self.connection.execute("INSERT INTO app VALUES ('pending')")
-        self.assertEqual(self.deliver(event_id="evt_1"), (200, "duplicate"))
-        self.assertEqual(self.notes(), ["pending"])
-        self.drop_pending()
-        self.assertEqual(self.notes(), [])
-        self.connection.execute("INSERT INTO app VALUES ('pending')")
-        self.assertEqual(self.deliver(event_id="evt_2"), (200, "processed"))
-        self.drop_pending()
-        self.assertEqual(self.notes(), ["pending"])
+            self.deliver(process=commits)
+        self.assertIn("ended the store's transaction", str(caught.exception))
+        with self.assertRaises(ValueError):
+            self.deliver(event_id="evt_2", process=commits_and_fails)
+        self.assertFalse(self.store.connection.in_transaction)
         self.assertEqual(self.recorded(), ["evt_1", "evt_2"])
+        self.assertEqual(self.applied(), ["evt_1", "evt_2"])
+        self.assertEqual(self.deliver(), (200, "duplicate"))
+        self.assertEqual(self.deliver(event_id="evt_2"), (200, "duplicate"))
 
-    def test_locked_database_leaves_the_connection_usable(self):
-        # Two deliveries at the same moment, each on a connection of its
-        # own: the second finds the database locked by the first.
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        for number, mode in enumerate(MODES):
-            with self.subTest(mode=mode):
-                path = os.path.join(folder.name, "events%d.db" % number)
-                first = sqlite3.connect(path)
-                self.addCleanup(first.close)
-                first_store = webhook_handler.EventStore(first)
-                self.connection = sqlite3.connect(path, timeout=0.2, **mode)
-                self.addCleanup(self.connection.close)
-                self.store = webhook_handler.EventStore(self.connection)
-                self.seen = []
-                always_open = mode.get("autocommit") is False
-                if always_open:
-                    self.connection.commit()
+    def test_rollback_that_fails_is_made_up_by_the_next_call(self):
+        store = self.open_store(FailingRollbackStore)
 
-                def work(event):
-                    with self.assertRaises(sqlite3.OperationalError) as lock:
-                        self.deliver(event_id="evt_2")
-                    self.assertIn("locked", str(lock.exception))
-                    self.assertEqual(
-                        self.connection.in_transaction, always_open)
+        def fail(event, connection):
+            self.apply(event, connection)
+            raise ValueError("downstream is down")
 
-                self.assertEqual(
-                    self.deliver(event_id="evt_1", process=work,
-                                 store=first_store),
-                    (200, "processed"))
-                self.assertEqual(self.seen, [])
-                self.assertEqual(
-                    self.deliver(event_id="evt_2"), (200, "processed"))
-                self.assertEqual(
-                    self.deliver(event_id="evt_2"), (200, "duplicate"))
-                self.assertEqual(len(self.seen), 1)
-                self.assertEqual(self.recorded(), ["evt_1", "evt_2"])
-
-    def test_failed_commit_leaves_the_event_for_a_retry(self):
-        # A second connection holds a read transaction, so the insert and
-        # the work go through and the COMMIT finds the database locked.
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        for number, mode in enumerate(MODES):
-            with self.subTest(mode=mode):
-                path = os.path.join(folder.name, "events%d.db" % number)
-                self.connection = sqlite3.connect(path, timeout=0.2, **mode)
-                self.addCleanup(self.connection.close)
-                self.store = webhook_handler.EventStore(self.connection)
-                self.seen = []
-                always_open = mode.get("autocommit") is False
-                if always_open:
-                    self.connection.commit()
-                reader = sqlite3.connect(path, isolation_level=None)
-                self.addCleanup(reader.close)
-                reader.execute("BEGIN")
-                reader.execute("SELECT count(*) FROM webhook_events").fetchall()
-
-                with self.assertRaises(sqlite3.OperationalError) as lock:
-                    self.deliver(event_id="evt_1")
-                self.assertIn("locked", str(lock.exception))
-                self.assertEqual(len(self.seen), 1)
-                self.assertEqual(self.connection.in_transaction, always_open)
-                reader.execute("ROLLBACK")
-                self.assertEqual(self.recorded(), [])
-                self.assertEqual(
-                    self.deliver(event_id="evt_1"), (200, "processed"))
-                self.assertEqual(
-                    self.deliver(event_id="evt_1"), (200, "duplicate"))
-                self.assertEqual(
-                    self.deliver(event_id="evt_2"), (200, "processed"))
-                self.assertEqual(len(self.seen), 3)
-                self.drop_pending()
-                self.assertEqual(self.recorded(), ["evt_1", "evt_2"])
-
-    @unittest.skipIf(sys.version_info < (3, 12), "autocommit needs 3.12")
-    def test_failed_commit_where_a_transaction_is_always_open(self):
-        # With autocommit=False the caller's pending work is in the same
-        # transaction, so a failed commit rolls it back with the event.
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        path = os.path.join(folder.name, "events.db")
-        self.connect({"autocommit": False}, path, timeout=0.2)
-        self.connection.execute("INSERT INTO app VALUES ('pending')")
-        reader = sqlite3.connect(path, isolation_level=None)
-        self.addCleanup(reader.close)
-        reader.execute("BEGIN")
-        reader.execute("SELECT count(*) FROM webhook_events").fetchall()
-        with self.assertRaises(sqlite3.OperationalError):
-            self.deliver(event_id="evt_1")
-        reader.execute("ROLLBACK")
-        self.assertEqual(self.notes(), [])
+        store.fail_next_rollback = True
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            self.deliver(process=fail, store=store)
+        self.assertIn("disk I/O error", str(caught.exception))
+        self.assertTrue(store.connection.in_transaction)
         self.assertEqual(self.recorded(), [])
-        self.assertEqual(self.deliver(event_id="evt_1"), (200, "processed"))
-
-    def test_failure_of_any_statement_leaves_the_event_for_a_retry(self):
-        # Each statement of process_once fails once, in each connection
-        # mode. Nothing of the event stays, no transaction of the store
-        # stays open, and the retry is processed.
-        def work(event):
-            self.connection.execute("INSERT INTO app VALUES ('done')")
-
-        statements = ("BEGIN", "SAVEPOINT", "INSERT INTO webhook_events",
-                      "RELEASE", "COMMIT")
-        for mode in MODES:
-            always_open = mode.get("autocommit") is False
-            for statement in statements:
-                if always_open and statement == "BEGIN":
-                    continue  # the store sends no BEGIN in this mode
-                with self.subTest(mode=mode, statement=statement):
-                    self.connect(mode, factory=FailingConnection)
-                    self.connection.fail_on = statement
-                    with self.assertRaises(
-                            (sqlite3.OperationalError, RuntimeError)):
-                        self.deliver(process=work)
-                    self.assertIsNone(self.connection.fail_on)
-                    self.assertEqual(
-                        self.connection.in_transaction, always_open)
-                    self.drop_pending()
-                    self.assertEqual(self.recorded(), [])
-                    self.assertEqual(self.notes(), [])
-                    self.assertEqual(
-                        self.deliver(process=work), (200, "processed"))
-                    self.assertEqual(
-                        self.deliver(process=work), (200, "duplicate"))
-                    self.drop_pending()
-                    self.assertEqual(self.recorded(), ["evt_1"])
-                    self.assertEqual(self.notes(), ["done"])
-
-    def test_work_that_commits_and_fails_while_the_database_is_locked(self):
-        # The one case where the event stays recorded though its work
-        # failed: the work committed on the store's connection, and the
-        # delete of the record then finds the database locked.
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        for number, mode in enumerate(MODES):
-            with self.subTest(mode=mode):
-                path = os.path.join(folder.name, "events%d.db" % number)
-                self.connect(mode, path, timeout=0.2)
-                always_open = mode.get("autocommit") is False
-                writer = sqlite3.connect(path, isolation_level=None)
-                self.addCleanup(writer.close)
-
-                def commit_then_fail(event):
-                    self.connection.execute(
-                        "INSERT INTO app VALUES ('half')")
-                    self.end("COMMIT")
-                    writer.execute("BEGIN IMMEDIATE")
-                    raise RuntimeError("downstream is down")
-
-                with self.assertRaises(sqlite3.OperationalError) as lock:
-                    self.deliver(process=commit_then_fail)
-                self.assertIn("locked", str(lock.exception))
-                self.assertIsInstance(
-                    lock.exception.__context__, RuntimeError)
-                self.assertEqual(
-                    self.connection.in_transaction, always_open)
-                writer.execute("ROLLBACK")
-                self.assertEqual(self.recorded(), ["evt_1"])
-                self.assertEqual(self.notes(), ["half"])
-                self.assertEqual(self.deliver(), (200, "duplicate"))
-
-    def test_error_that_is_not_operational_leaves_no_transaction(self):
-        # sqlite3 raises DatabaseError itself for a damaged file, for one.
-        # The store's own cleanup must not depend on the class of the error.
-        def fail(event):
-            raise RuntimeError("downstream is down")
-
-        cases = (("RELEASE", "evt_2", None, sqlite3.DatabaseError),
-                 ("ROLLBACK TO", "evt_1", None, sqlite3.DatabaseError),
-                 ("ROLLBACK TO", "evt_2", fail, sqlite3.DatabaseError),
-                 ("RELEASE", "evt_2", None, KeyboardInterrupt))
-        for mode in MODES:
-            always_open = mode.get("autocommit") is False
-            for statement, event_id, process, error in cases:
-                with self.subTest(mode=mode, statement=statement,
-                                  event_id=event_id, error=error):
-                    self.connect(mode, factory=FailingConnection)
-                    self.deliver(event_id="evt_1")
-                    self.connection.error = error
-                    self.connection.fail_on = statement
-                    with self.assertRaises(error) as caught:
-                        self.deliver(event_id=event_id, process=process)
-                    self.assertIn("injected", str(caught.exception))
-                    self.assertEqual(
-                        self.connection.in_transaction, always_open)
-                    self.drop_pending()
-                    self.assertEqual(self.recorded(), ["evt_1"])
-                    self.assertEqual(
-                        self.deliver(event_id="evt_1"), (200, "duplicate"))
-                    self.assertEqual(
-                        self.deliver(event_id="evt_2"), (200, "processed"))
+        self.assertEqual(self.deliver(store=store), (200, "processed"))
+        self.assertFalse(store.connection.in_transaction)
+        self.assertEqual(self.recorded(), ["evt_1"])
+        self.assertEqual(self.applied(), ["evt_1"])
+        self.assertEqual(len(self.seen), 2)
+        # The same for a transaction left open on the store's connection
+        # outside the work.
+        store.connection.execute("BEGIN")
+        store.connection.execute("INSERT INTO app VALUES ('stray')")
+        self.assertEqual(
+            self.deliver(event_id="evt_2", store=store), (200, "processed"))
+        self.assertEqual(self.applied(), ["evt_1", "evt_2"])
 
     def test_refused_insert_that_is_no_duplicate_is_an_error(self):
         # Only the unique key means "already recorded". Another refusal
         # answered as a duplicate would drop an event that is not recorded.
-        for mode in MODES:
-            always_open = mode.get("autocommit") is False
-            with self.subTest(mode=mode):
-                self.connect(mode)
-                ran = []
-                with self.assertRaises(sqlite3.IntegrityError) as caught:
-                    self.store.process_once(
-                        "evt_1", None, lambda: ran.append("work"))
-                self.assertIn("NOT NULL", str(caught.exception))
-                self.assertEqual(ran, [])
-                self.assertEqual(self.connection.in_transaction, always_open)
-                # A rule that the adapter added to the table.
-                self.connection.execute(
-                    "CREATE TRIGGER no_test_events BEFORE INSERT ON"
-                    " webhook_events WHEN NEW.event_id LIKE 'test_%' BEGIN"
-                    " SELECT RAISE(ABORT, 'test events are refused'); END")
-                if always_open:
-                    self.connection.commit()
-                with self.assertRaises(sqlite3.IntegrityError) as caught:
-                    self.deliver(event_id="test_1")
-                self.assertIn("test events", str(caught.exception))
-                self.assertEqual(self.connection.in_transaction, always_open)
-                self.drop_pending()
-                self.assertEqual(self.seen, [])
-                self.assertEqual(self.recorded(), [])
-                self.assertEqual(self.deliver(), (200, "processed"))
-                self.assertEqual(self.deliver(), (200, "duplicate"))
+        ran = []
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            self.store.process_once("evt_1", None, ran.append)
+        self.assertIn("NOT NULL", str(caught.exception))
+        self.assertEqual(ran, [])
+        self.assertFalse(self.store.connection.in_transaction)
+        # A rule that the adapter added to the table.
+        self.other.execute(
+            "CREATE TRIGGER no_test_events BEFORE INSERT ON"
+            " webhook_events WHEN NEW.event_id LIKE 'test_%' BEGIN"
+            " SELECT RAISE(ABORT, 'test events are refused'); END")
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            self.deliver(event_id="test_1")
+        self.assertIn("test events", str(caught.exception))
+        self.assertEqual(self.seen, [])
+        self.assert_left_for_a_retry()
 
-    def test_store_is_made_without_an_open_transaction_of_the_caller(self):
-        def tables(connection):
-            rows = connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-                " ORDER BY name")
-            return [row[0] for row in rows]
+    def test_two_stores_on_one_file_process_an_event_once(self):
+        second = self.open_store()
+        self.assertEqual(self.deliver(), (200, "processed"))
+        self.assertEqual(self.deliver(store=second), (200, "duplicate"))
+        self.assertEqual(
+            self.deliver(event_id="evt_2", store=second), (200, "processed"))
+        self.assertEqual(self.deliver(event_id="evt_2"), (200, "duplicate"))
+        self.assertEqual(self.recorded(), ["evt_1", "evt_2"])
+        self.assertEqual(self.applied(), ["evt_1", "evt_2"])
 
-        for mode in MODES:
-            always_open = mode.get("autocommit") is False
-            with self.subTest(mode=mode):
-                self.connection = sqlite3.connect(":memory:", **mode)
-                self.addCleanup(self.connection.close)
-                self.connection.execute("CREATE TABLE app (note TEXT)")
-                if always_open:
-                    self.connection.commit()
-                if not self.connection.in_transaction:
-                    self.connection.execute("BEGIN")
-                self.connection.execute("INSERT INTO app VALUES ('pending')")
-                if always_open:
-                    # The store cannot tell, and commits with its table.
-                    webhook_handler.EventStore(self.connection)
-                    self.drop_pending()
-                    self.assertEqual(self.notes(), ["pending"])
-                    self.assertEqual(
-                        tables(self.connection), ["app", "webhook_events"])
-                    continue
-                with self.assertRaises(RuntimeError) as caught:
-                    webhook_handler.EventStore(self.connection)
-                self.assertIn("open transaction", str(caught.exception))
-                self.assertTrue(self.connection.in_transaction)
-                self.assertEqual(self.notes(), ["pending"])
-                self.connection.execute("ROLLBACK")
-                self.assertEqual(self.notes(), [])
-                self.assertEqual(tables(self.connection), ["app"])
+    def test_two_stores_get_one_event_at_the_same_moment(self):
+        second = self.open_store()
+        answers = []
+
+        def process(event, connection):
+            # The same event reaches the second store while the first is
+            # at work on it: neither "processed" nor "duplicate" yet.
+            self.apply(event, connection)
+            with self.assertRaises(sqlite3.OperationalError) as caught:
+                self.deliver(store=second)
+            answers.append(str(caught.exception))
+
+        self.assertEqual(self.deliver(process=process), (200, "processed"))
+        self.assertEqual(answers, ["database is locked"])
+        self.assertFalse(second.connection.in_transaction)
+        self.assertEqual(self.deliver(store=second), (200, "duplicate"))
+        self.assertEqual(self.applied(), ["evt_1"])
+
+        def fail(event, connection):
+            process(event, connection)
+            raise ValueError("downstream is down")
+
+        # When the first store's work fails, the second processes the retry.
+        with self.assertRaises(ValueError):
+            self.deliver(event_id="evt_2", process=fail)
+        self.assertEqual(
+            self.deliver(event_id="evt_2", store=second), (200, "processed"))
+        self.assertEqual(self.deliver(event_id="evt_2"), (200, "duplicate"))
+        self.assertEqual(self.recorded(), ["evt_1", "evt_2"])
+        self.assertEqual(self.applied(), ["evt_1", "evt_2"])
+
+    def test_store_belongs_to_the_thread_that_made_it(self):
+        caught = []
+
+        def run():
+            try:
+                self.deliver()
+            except sqlite3.ProgrammingError as error:
+                caught.append(error)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join()
+        self.assertEqual(len(caught), 1)
+        self.assert_left_for_a_retry()
+
+    def test_store_that_cannot_make_its_table_raises(self):
+        path = os.path.join(os.path.dirname(self.path), "new.db")
+        holder = sqlite3.connect(path, timeout=TIMEOUT, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute("BEGIN IMMEDIATE")
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            webhook_handler.EventStore(path, timeout=TIMEOUT)
+        self.assertIn("locked", str(caught.exception))
+        holder.execute("ROLLBACK")
+        store = self.open_store(path=path)
+        ran = []
+        self.assertTrue(store.process_once("evt_1", NOW, ran.append))
+        self.assertFalse(store.process_once("evt_1", NOW, ran.append))
+        self.assertEqual(ran, [store.connection])
 
     def test_payload_without_an_id_is_refused(self):
         status, reason = self.deliver(body=b'{"type": "payment.settled"}')
@@ -577,114 +646,12 @@ class WebhookHandlerTest(unittest.TestCase):
         # surrogate cannot be written as UTF-8 text.
         bodies = (b"[" * 200000, b'{"a":' * 200000, b'{"id": "\\ud800"}',
                   b'{"id": "evt_\\udfff"}')
-        for mode in MODES:
-            always_open = mode.get("autocommit") is False
-            for body in bodies:
-                with self.subTest(mode=mode, body=body[:20]):
-                    self.connect(mode)
-                    self.assertEqual(
-                        self.deliver(body=body), (400, "bad payload"))
-                    self.assertEqual(self.seen, [])
-                    self.assertEqual(
-                        self.connection.in_transaction, always_open)
-                    self.drop_pending()
-                    self.assertEqual(self.recorded(), [])
-                    self.assertEqual(self.deliver(), (200, "processed"))
-
-    def test_work_that_undoes_the_record_is_left_for_a_retry(self):
-        # `work` names the store's savepoint: the insert is gone although
-        # nothing was committed or rolled back as a whole.
-        def undo_record(event):
-            self.connection.execute("INSERT INTO app VALUES ('done')")
-            self.connection.execute("ROLLBACK TO webhook_event")
-
-        for mode in MODES:
-            always_open = mode.get("autocommit") is False
-            with self.subTest(mode=mode):
-                self.connect(mode)
-                with self.assertRaises(RuntimeError) as caught:
-                    self.deliver(process=undo_record)
-                self.assertIn("left for a retry", str(caught.exception))
-                self.assertEqual(self.connection.in_transaction, always_open)
-                self.drop_pending()
-                self.assertEqual(self.recorded(), [])
-                self.assertEqual(self.notes(), [])
-                self.assertEqual(self.deliver(), (200, "processed"))
-                self.assertEqual(self.deliver(), (200, "duplicate"))
-
-    def test_clean_up_that_fails_after_work_committed_keeps_the_record(self):
-        # The open case of the README, for another statement than the
-        # delete: `work` committed the record, and the store's next
-        # statement fails with an error that does not say "no savepoint".
-        def commit_then_return(event):
-            self.end("COMMIT")
-
-        def commit_then_fail(event):
-            self.end("COMMIT")
-            raise ValueError("downstream is down")
-
-        cases = ((commit_then_return, "RELEASE"),
-                 (commit_then_fail, "ROLLBACK TO"))
-        for mode in MODES:
-            always_open = mode.get("autocommit") is False
-            for process, statement in cases:
-                with self.subTest(mode=mode, statement=statement):
-                    self.connect(mode, factory=FailingConnection)
-                    self.connection.error = sqlite3.DatabaseError
-                    self.connection.fail_on = statement
-                    with self.assertRaises(sqlite3.DatabaseError) as caught:
-                        self.deliver(process=process)
-                    self.assertIn("injected", str(caught.exception))
-                    self.assertEqual(
-                        self.connection.in_transaction, always_open)
-                    self.drop_pending()
-                    self.assertEqual(self.recorded(), ["evt_1"])
-                    self.assertEqual(self.deliver(), (200, "duplicate"))
-
-    def test_store_that_cannot_make_its_table_leaves_no_transaction(self):
-        # Another connection writes (the CREATE TABLE is refused) or reads
-        # (only the commit of an autocommit=False connection is refused).
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        holds = (("writes", ("BEGIN IMMEDIATE",)),
-                 ("reads", ("BEGIN", "SELECT count(*) FROM app")))
-        number = 0
-        for mode in MODES:
-            always_open = mode.get("autocommit") is False
-            for name, statements in holds:
-                if name == "reads" and not always_open:
-                    continue  # a reader stops no CREATE TABLE of the others
-                with self.subTest(mode=mode, other=name):
-                    number += 1
-                    path = os.path.join(folder.name, "made%d.db" % number)
-                    other = sqlite3.connect(path, isolation_level=None)
-                    self.addCleanup(other.close)
-                    other.execute("CREATE TABLE app (note TEXT)")
-                    self.connection = sqlite3.connect(
-                        path, timeout=0.2, **mode)
-                    self.addCleanup(self.connection.close)
-                    pending = []
-                    if name == "reads":
-                        self.connection.execute(
-                            "INSERT INTO app VALUES ('pending')")
-                        pending = ["pending"]
-                    for statement in statements:
-                        other.execute(statement)
-                    with self.assertRaises(sqlite3.OperationalError) as lock:
-                        webhook_handler.EventStore(self.connection)
-                    self.assertIn("locked", str(lock.exception))
-                    self.assertEqual(
-                        self.connection.in_transaction, always_open)
-                    other.execute("ROLLBACK")
-                    # What was pending is still pending, and still there.
-                    self.assertEqual(self.notes(), pending)
-                    self.store = webhook_handler.EventStore(self.connection)
-                    self.seen = []
-                    self.assertEqual(self.deliver(), (200, "processed"))
-                    self.assertEqual(self.deliver(), (200, "duplicate"))
-                    self.drop_pending()
-                    self.assertEqual(self.notes(), pending)
-                    self.assertEqual(self.recorded(), ["evt_1"])
+        for body in bodies:
+            with self.subTest(body=body[:20]):
+                self.assertEqual(
+                    self.deliver(body=body), (400, "bad payload"))
+                self.assertEqual(self.seen, [])
+        self.assert_left_for_a_retry()
 
 
 if __name__ == "__main__":
