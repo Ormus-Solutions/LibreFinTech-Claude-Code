@@ -25,7 +25,7 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 19 tests against an in-memory SQLite database. No network, no account, nothing to install.
+It runs 20 tests: 19 against an in-memory SQLite database and one against database files in a temporary folder. No network, no account, nothing to install.
 
 ## Adapt it
 
@@ -41,5 +41,6 @@ It runs 19 tests against an in-memory SQLite database. No network, no account, n
 - Secret rotation, more than one active secret, or a provider's own signature format.
 - Event ordering. Events can arrive out of order; the handler does not sort them.
 - Deleting old rows from the event table.
+- Waiting for a lock. When another connection holds the database, the insert raises `sqlite3.OperationalError` (`database is locked`) once the connection's timeout has passed. The store leaves no transaction open on your connection, so the provider's retry is processed.
 
 `__init__.py` is empty. It is there so that `python3 -m unittest discover -s templates -p 'test_*.py'` from the repository root finds this folder's test.

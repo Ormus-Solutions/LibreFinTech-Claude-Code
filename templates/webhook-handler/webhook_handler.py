@@ -86,6 +86,10 @@ class EventStore:
         except sqlite3.IntegrityError:
             self._undo(opened)
             return False
+        except BaseException:
+            # A locked database, for one: leave no transaction behind.
+            self._undo(opened)
+            raise
         try:
             work()
         except BaseException:

@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +24,7 @@ class WebhookHandlerTest(unittest.TestCase):
         self.seen = []
 
     def deliver(self, event_id="evt_1", timestamp=None, signature=None,
-                body=None, process=None):
+                body=None, process=None, store=None):
         timestamp = str(NOW) if timestamp is None else timestamp
         if body is None:
             body = json.dumps({"id": event_id, "type": "payment.settled"})
@@ -31,7 +32,7 @@ class WebhookHandlerTest(unittest.TestCase):
         if signature is None:
             signature = webhook_handler.sign(SECRET, timestamp, body)
         return webhook_handler.handle(
-            SECRET, self.store, timestamp, signature, body,
+            SECRET, store or self.store, timestamp, signature, body,
             process or self.seen.append, now=NOW)
 
     def recorded(self):
@@ -252,6 +253,44 @@ class WebhookHandlerTest(unittest.TestCase):
         self.drop_pending()
         self.assertEqual(self.notes(), ["pending"])
         self.assertEqual(self.recorded(), ["evt_1", "evt_2"])
+
+    def test_locked_database_leaves_the_connection_usable(self):
+        # Two deliveries at the same moment, each on a connection of its
+        # own: the second finds the database locked by the first.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for number, mode in enumerate(MODES):
+            with self.subTest(mode=mode):
+                path = os.path.join(folder.name, "events%d.db" % number)
+                first = sqlite3.connect(path)
+                self.addCleanup(first.close)
+                first_store = webhook_handler.EventStore(first)
+                self.connection = sqlite3.connect(path, timeout=0.2, **mode)
+                self.addCleanup(self.connection.close)
+                self.store = webhook_handler.EventStore(self.connection)
+                self.seen = []
+                always_open = mode.get("autocommit") is False
+                if always_open:
+                    self.connection.commit()
+
+                def work(event):
+                    with self.assertRaises(sqlite3.OperationalError) as lock:
+                        self.deliver(event_id="evt_2")
+                    self.assertIn("locked", str(lock.exception))
+                    self.assertEqual(
+                        self.connection.in_transaction, always_open)
+
+                self.assertEqual(
+                    self.deliver(event_id="evt_1", process=work,
+                                 store=first_store),
+                    (200, "processed"))
+                self.assertEqual(self.seen, [])
+                self.assertEqual(
+                    self.deliver(event_id="evt_2"), (200, "processed"))
+                self.assertEqual(
+                    self.deliver(event_id="evt_2"), (200, "duplicate"))
+                self.assertEqual(len(self.seen), 1)
+                self.assertEqual(self.recorded(), ["evt_1", "evt_2"])
 
     def test_payload_without_an_id_is_refused(self):
         status, reason = self.deliver(body=b'{"type": "payment.settled"}')
