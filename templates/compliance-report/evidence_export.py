@@ -26,6 +26,24 @@ import sys
 REQUIRED_FIELDS = ("id", "timestamp", "actor", "action", "resource", "outcome")
 
 
+def _no_repeated_key(pairs):
+    members = {}
+    for key, value in pairs:
+        if key in members:
+            raise ValueError("the key %r appears twice in one object" % key)
+        members[key] = value
+    return members
+
+
+def load_json(handle):
+    """Read JSON and refuse an object that names one key twice.
+
+    Plain `json.load` keeps the last of two equal keys without a word, so
+    a file could show one value to a reader and another to this script.
+    """
+    return json.load(handle, object_pairs_hook=_no_repeated_key)
+
+
 def normalize(events):
     """Check the events and return them in a stable order."""
     if not isinstance(events, list):
@@ -48,10 +66,11 @@ def content_hash(events):
     """SHA-256 over the canonical JSON of the ordered events.
 
     Canonical means sorted keys, no extra spaces, UTF-8. The same events give
-    the same hash in any input order and on any export date.
+    the same hash in any input order and on any export date. A number that
+    JSON cannot hold (NaN, Infinity) raises ValueError.
     """
     canonical = json.dumps(events, sort_keys=True, separators=(",", ":"),
-                           ensure_ascii=False)
+                           ensure_ascii=False, allow_nan=False)
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -80,7 +99,8 @@ def build_report(events, report_date):
 
 def cell(text):
     """Keep one event field inside one Markdown table cell."""
-    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
+    text = text.replace("\\", "\\\\").replace("|", "\\|")
+    return text.replace("\r", " ").replace("\n", " ")
 
 
 def render_markdown(report):
@@ -121,14 +141,19 @@ def render_markdown(report):
 
 
 def write_report(report, out_dir):
-    """Write the JSON and Markdown files. Returns their two paths."""
+    """Write the JSON and Markdown files. Returns their two paths.
+
+    Both texts are built before a file is opened, so a report that cannot
+    be turned into text (events nested too deep, for one) leaves no file.
+    """
+    text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
+    markdown = render_markdown(report)
     os.makedirs(out_dir, exist_ok=True)
     base = os.path.join(out_dir, "evidence-" + report["report_date"])
     with open(base + ".json", "w", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2, sort_keys=True, ensure_ascii=False)
-        handle.write("\n")
+        handle.write(text + "\n")
     with open(base + ".md", "w", encoding="utf-8") as handle:
-        handle.write(render_markdown(report))
+        handle.write(markdown)
     return base + ".json", base + ".md"
 
 
@@ -148,7 +173,7 @@ def verify(report):
         rebuilt = build_report(report.get("events"), report["report_date"])
         return (json.dumps(report, sort_keys=True)
                 == json.dumps(rebuilt, sort_keys=True))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return False
 
 
@@ -163,8 +188,9 @@ def main(argv=None):
     if args.verify:
         try:
             with open(args.verify, encoding="utf-8") as handle:
-                ok = verify(json.load(handle))
-        except (ValueError, RecursionError):  # not JSON, not UTF-8, too deep
+                ok = verify(load_json(handle))
+        # Not JSON, not UTF-8, a key named twice, nested too deep.
+        except (ValueError, RecursionError):
             ok = False
         print("report matches" if ok else "report does not match")
         return 0 if ok else 1
@@ -175,11 +201,13 @@ def main(argv=None):
     try:
         datetime.date.fromisoformat(report_date)
         with open(args.events, encoding="utf-8") as handle:
-            report = build_report(json.load(handle), report_date)
-    except (ValueError, RecursionError) as error:
-        print("evidence_export: %s" % error, file=sys.stderr)
+            report = build_report(load_json(handle), report_date)
+        paths = write_report(report, args.out)
+    except (OSError, ValueError, RecursionError) as error:
+        print("evidence_export: %s" % (str(error) or type(error).__name__),
+              file=sys.stderr)
         return 2
-    for path in write_report(report, args.out):
+    for path in paths:
         print(path)
     print(report["content_hash"])
     return 0

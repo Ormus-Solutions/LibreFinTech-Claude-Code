@@ -201,6 +201,7 @@ class EvidenceExportTest(unittest.TestCase):
             "period": {"first_event": "x",
                        "last_event": report["period"]["last_event"]},
             "event_count": 5,
+            "content_hash": "sha256:" + "0" * 64,
             "report_date": "07/01/2026",
             "note": "reviewed",
         }
@@ -261,6 +262,174 @@ class EvidenceExportTest(unittest.TestCase):
                     self.assertEqual(status, 1)
                     self.assertEqual(output.getvalue(),
                                      "report does not match\n")
+
+    def export(self, out_dir, text):
+        """Run the export on `text` as the events file. Returns
+        (status, stdout, stderr, the files it left in the folder)."""
+        path = os.path.join(out_dir, "events.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        output, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(errors):
+            status = evidence_export.main(
+                [path, "--out", out_dir, "--date", "2026-01-07"])
+        left = sorted(set(os.listdir(out_dir)) - {"events.json"})
+        return status, output.getvalue(), errors.getvalue(), left
+
+    def check(self, path):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = evidence_export.main(["--verify", path])
+        return status, output.getvalue()
+
+    def test_deep_extra_field_leaves_a_whole_report_or_none(self):
+        # Deep enough to pass the parser and the hash and to stop the
+        # indented writer on the Python that ran this first. Whatever the
+        # limits are: a report that verifies, or exit 2 and no file.
+        for depth in (990, 2000, 20000):
+            for opening, closing in ("[]", ('{"a":', "}")):
+                with self.subTest(depth=depth, opening=opening):
+                    events = sample_events()
+                    text = json.dumps(events)[:-2] + ', "extra": %s1%s}]' % (
+                        opening * depth, closing * depth)
+                    with tempfile.TemporaryDirectory() as out_dir:
+                        status, _, errors, left = self.export(out_dir, text)
+                        self.assertNotIn("Traceback", errors)
+                        if status == 0:
+                            self.assertEqual(left, [
+                                "evidence-2026-01-07.json",
+                                "evidence-2026-01-07.md"])
+                            self.assertEqual(
+                                self.check(os.path.join(out_dir, left[0])),
+                                (0, "report matches\n"))
+                        else:
+                            self.assertEqual(status, 2)
+                            self.assertEqual(left, [])
+
+    def test_key_named_twice_is_refused(self):
+        # json.load keeps the last of two equal keys, so without the check
+        # a file shows one value to a reader and another to the script.
+        events = json.dumps(sample_events())
+        once = '"outcome": "denied"'
+        self.assertEqual(events.count(once), 1)
+        twice = events.replace(once, once + ', "outcome": "allowed"')
+        nested = events[:-2] + ', "extra": {"a": 1, "a": 2}}]'
+        for text in (twice, nested):
+            with self.subTest(text=text[-60:]):
+                with tempfile.TemporaryDirectory() as out_dir:
+                    status, _, errors, left = self.export(out_dir, text)
+                    self.assertEqual(status, 2)
+                    self.assertIn("appears twice", errors)
+                    self.assertEqual(left, [])
+        with tempfile.TemporaryDirectory() as out_dir:
+            status, _, _, left = self.export(out_dir, events)
+            self.assertEqual(status, 0)
+            path = os.path.join(out_dir, left[0])
+            self.assertEqual(self.check(path), (0, "report matches\n"))
+            with open(path, encoding="utf-8") as handle:
+                report = handle.read()
+            real = '"event_count": 4'
+            self.assertEqual(report.count(real), 1)
+            for edited in (
+                    report.replace(real, '"event_count": 999,\n  ' + real),
+                    report.replace(once, '"outcome": "allowed", ' + once)):
+                self.assertNotEqual(edited, report)
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(edited)
+                self.assertEqual(
+                    self.check(path), (1, "report does not match\n"))
+
+    def test_number_that_json_cannot_hold_is_refused(self):
+        events = json.dumps(sample_events())
+        for number in ("NaN", "Infinity", "-Infinity", "1e999"):
+            with self.subTest(number=number):
+                text = events[:-2] + ', "extra": [%s]}]' % number
+                with tempfile.TemporaryDirectory() as out_dir:
+                    status, _, errors, left = self.export(out_dir, text)
+                    self.assertEqual(status, 2)
+                    self.assertNotIn("Traceback", errors)
+                    self.assertEqual(left, [])
+        report = evidence_export.build_report(sample_events(), "2026-01-07")
+        report["events"][0]["extra"] = float("nan")
+        self.assertFalse(evidence_export.verify(report))
+
+    def test_event_that_fails_a_check_stops_the_command(self):
+        events = sample_events()
+        missing = [dict(event) for event in events]
+        del missing[0]["actor"]
+        for bad in (missing, events + [dict(events[0])], {"events": events}):
+            with self.subTest(bad=str(bad)[:40]):
+                with tempfile.TemporaryDirectory() as out_dir:
+                    status, output, errors, left = self.export(
+                        out_dir, json.dumps(bad))
+                    self.assertEqual(status, 2)
+                    self.assertEqual(output, "")
+                    self.assertTrue(errors.startswith("evidence_export: "))
+                    self.assertEqual(left, [])
+
+    def test_file_that_cannot_be_read_or_written_is_refused(self):
+        with tempfile.TemporaryDirectory() as out_dir:
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                status = evidence_export.main(
+                    [os.path.join(out_dir, "none.json"), "--out", out_dir])
+            self.assertEqual(status, 2)
+            self.assertTrue(errors.getvalue().startswith("evidence_export: "))
+            self.assertEqual(os.listdir(out_dir), [])
+            taken = os.path.join(out_dir, "taken")
+            with open(taken, "w", encoding="utf-8"):
+                pass
+            with contextlib.redirect_stderr(io.StringIO()):
+                status = evidence_export.main([SAMPLE, "--out", taken])
+            self.assertEqual(status, 2)
+            self.assertEqual(os.listdir(out_dir), ["taken"])
+
+    def test_command_prints_the_two_paths_and_the_hash(self):
+        with tempfile.TemporaryDirectory() as out_dir:
+            with open(SAMPLE, encoding="utf-8") as handle:
+                status, output, _, left = self.export(out_dir, handle.read())
+            self.assertEqual(status, 0)
+            self.assertEqual(output.splitlines(), [
+                os.path.join(out_dir, "evidence-2026-01-07.json"),
+                os.path.join(out_dir, "evidence-2026-01-07.md"),
+                "sha256:52c2ecb6f480c5a7249b46bc6bd2998de1d23aa65f72797243"
+                "bcab9ab9f68e42"])
+
+    def test_verify_does_not_read_the_markdown_file(self):
+        with tempfile.TemporaryDirectory() as out_dir:
+            with open(SAMPLE, encoding="utf-8") as handle:
+                _, _, _, left = self.export(out_dir, handle.read())
+            json_path, md_path = (os.path.join(out_dir, name) for name in left)
+            with open(md_path, "w", encoding="utf-8") as handle:
+                handle.write("# Evidence export 2026-01-07\n\n- Events: 0\n")
+            self.assertEqual(self.check(json_path), (0, "report matches\n"))
+            os.remove(md_path)
+            self.assertEqual(self.check(json_path), (0, "report matches\n"))
+
+    def test_extra_field_is_copied_and_hashed(self):
+        events = sample_events()
+        plain = evidence_export.build_report(events, "2026-01-07")
+        events[0]["ticket"] = {"id": 7, "tags": ["refund", None, 1.5]}
+        report = evidence_export.build_report(events, "2026-01-07")
+        copied = [event for event in report["events"]
+                  if event["id"] == events[0]["id"]]
+        self.assertEqual(copied, [events[0]])
+        self.assertNotEqual(report["content_hash"], plain["content_hash"])
+        self.assertTrue(evidence_export.verify(report))
+        report["events"][report["events"].index(events[0])]["ticket"] = {}
+        self.assertFalse(evidence_export.verify(report))
+
+    def test_markdown_row_survives_a_carriage_return(self):
+        events = sample_events()
+        events[0]["resource"] = "refund/a\rb\r\nc"
+        report = evidence_export.build_report(events, "2026-01-07")
+        markdown = evidence_export.render_markdown(report)
+        self.assertNotIn("\r", markdown)
+        lines = markdown.split("\n")
+        rows = lines[lines.index("## Events") + 4:-1]
+        self.assertEqual(len(rows), len(events))
+        self.assertIn("| refund/a b  c |", "\n".join(rows))
 
     def test_bad_date_is_refused(self):
         with tempfile.TemporaryDirectory() as out_dir:
