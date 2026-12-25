@@ -6,6 +6,18 @@
 
 Payment processing is where fintech bugs are most expensive. Double-charges erode trust. Missed webhooks leave money unaccounted for. PCI scope creep multiplies audit cost. Storing card data badly is a regulatory incident. This plugin encodes the patterns that make payment systems correct under retries, partial outages, out-of-order webhooks, and adversarial inputs.
 
+## Install
+
+```
+/plugin install payment-processing --marketplace Ormus-Solutions/LibreFinTech-Claude-Code
+```
+
+This works in one step on Claude Code 2.1.275 or later; if you already added the `libre-fintech` marketplace, run this instead:
+
+```
+/plugin install payment-processing@libre-fintech
+```
+
 ## Contents
 
 ### Agents

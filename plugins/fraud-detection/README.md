@@ -8,6 +8,18 @@ Fraud detection is a balance. Block too much, you lose legitimate customers (fal
 
 This plugin encodes the patterns that let you reason about that trade-off explicitly, plus the technical patterns for implementing rules, scores, and defenses.
 
+## Install
+
+```
+/plugin install fraud-detection --marketplace Ormus-Solutions/LibreFinTech-Claude-Code
+```
+
+This works in one step on Claude Code 2.1.275 or later; if you already added the `libre-fintech` marketplace, run this instead:
+
+```
+/plugin install fraud-detection@libre-fintech
+```
+
 ## Contents
 
 ### Agents
