@@ -206,8 +206,10 @@ def main(argv=None):
         return 0 if ok else 1
     if not args.events or not args.out:
         parser.error("give EVENTS.json and --out DIR, or --verify REPORT.json")
-    report_date = args.date or datetime.datetime.now(
-        datetime.timezone.utc).date().isoformat()
+    report_date = args.date
+    if report_date is None:  # an empty --date is refused, not replaced
+        report_date = datetime.datetime.now(
+            datetime.timezone.utc).date().isoformat()
     try:
         check_date(report_date)
         with open(args.events, encoding="utf-8") as handle:

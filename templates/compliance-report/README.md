@@ -8,7 +8,7 @@ This is an engineering scaffold for collecting evidence. A reviewer or an audito
 
 It is not legal or compliance advice. It does not say what a regulation requires, which events you must keep, or whether a control passed. Legal interpretation and sign-off stay with the operator's compliance function.
 
-`evidence_export.py` reads a JSON list of events. Each event has six text fields: `id`, `timestamp`, `actor`, `action`, `resource`, `outcome`. An event may carry more fields; the report copies them and the hash covers them. An event with a missing, empty or non-text field, or an id that appears twice, stops the export. So does an object that names one key twice, a number that JSON cannot hold (`NaN`, `Infinity`, `1e999`), an events file that cannot be opened, an `--out` folder that cannot be created, and a `--date` that is not a date written as `YYYY-MM-DD`. In each case the export prints the reason, exits 2 and writes no report file. The script writes:
+`evidence_export.py` reads a JSON list of events. Each event has six text fields: `id`, `timestamp`, `actor`, `action`, `resource`, `outcome`. An event may carry more fields; the report copies them and the hash covers them. An event with a missing, empty or non-text field, or an id that appears twice, stops the export. So does an object that names one key twice, a number that JSON cannot hold (`NaN`, `Infinity`, `1e999`), an events file that cannot be opened, an `--out` folder that cannot be created, and a `--date` that is not a date written as `YYYY-MM-DD` (an empty `--date ""` included). In each case the export prints the reason, exits 2 and writes no report file. The script writes:
 
 - `evidence-<date>.json`: the report date, the event count, the first and last event time, counts by action and by outcome, the events ordered by timestamp and id, and `content_hash`.
 - `evidence-<date>.md`: the same summary as a list and two tables, and one row per event with its six fields. Extra fields are in the JSON file only.
@@ -34,7 +34,7 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 31 tests. No network, no account, nothing to install.
+It runs 32 tests. No network, no account, nothing to install.
 
 ## What it does not cover
 

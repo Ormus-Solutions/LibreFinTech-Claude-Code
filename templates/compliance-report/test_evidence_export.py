@@ -475,6 +475,18 @@ class EvidenceExportTest(unittest.TestCase):
             self.assertEqual(status, 2)
             self.assertEqual(os.listdir(out_dir), [])
 
+    def test_empty_date_is_refused(self):
+        # A script that passes an empty variable must not get today's report.
+        with tempfile.TemporaryDirectory() as folder:
+            out_dir = os.path.join(folder, "out")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                status = evidence_export.main(
+                    [SAMPLE, "--out", out_dir, "--date", ""])
+            self.assertEqual(status, 2)
+            self.assertIn("evidence_export:", errors.getvalue())
+            self.assertFalse(os.path.exists(out_dir))
+
     def test_date_in_another_iso_form_is_refused(self):
         # Python 3.11 and later read these as dates too. The report date is
         # part of the file name, so one written form is accepted.
