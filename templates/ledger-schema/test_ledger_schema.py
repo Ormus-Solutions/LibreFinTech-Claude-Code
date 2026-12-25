@@ -164,6 +164,104 @@ class LedgerSchemaTest(unittest.TestCase):
         self.assertEqual(row, ("test", 1))
         self.assertEqual(self.balance(1), 1500)
 
+    def test_replace_through_an_existing_id_is_refused(self):
+        # The same rule with recursive_triggers off and on, for a row that
+        # is named by its id alone and for one named by its unique key.
+        transaction_id = self.posted_deposit()
+        other = self.draft("dep-2", [])
+        entry_id = self.db.execute(
+            "SELECT id FROM entries WHERE account_id = 1").fetchone()[0]
+        for recursive in ("OFF", "ON"):
+            with self.subTest(recursive_triggers=recursive):
+                self.db.execute("PRAGMA recursive_triggers = " + recursive)
+                self.assertEqual(
+                    self.db.execute("PRAGMA recursive_triggers").fetchone()[0],
+                    1 if recursive == "ON" else 0)
+                self.refused(
+                    "transaction id or reference already exists",
+                    "INSERT OR REPLACE INTO transactions"
+                    " (id, reference, description)"
+                    " VALUES (?, 'dep-3', 'changed')", (transaction_id,))
+                self.refused(
+                    "transaction id or reference already exists",
+                    "INSERT OR REPLACE INTO transactions"
+                    " (reference, description) VALUES ('dep-1', 'changed')")
+                self.refused(
+                    "account id or code already exists",
+                    "INSERT OR REPLACE INTO accounts (id, code, name, currency)"
+                    " VALUES (1, '9999', 'Other', 'GBP')")
+                self.refused(
+                    "account id or code already exists",
+                    "INSERT OR REPLACE INTO accounts (code, name, currency)"
+                    " VALUES ('1000', 'Other', 'GBP')")
+                self.refused(
+                    "entries are append-only",
+                    "INSERT OR REPLACE INTO entries (id, transaction_id,"
+                    " account_id, direction, amount_minor, currency)"
+                    " VALUES (?, ?, 1, 'debit', 1, 'USD')", (entry_id, other))
+                self.assertEqual(
+                    self.db.execute(
+                        "SELECT id, reference, description, posted"
+                        " FROM transactions ORDER BY id").fetchall(),
+                    [(transaction_id, "dep-1", "test", 1),
+                     (other, "dep-2", "test", 0)])
+                self.assertEqual(
+                    self.db.execute(
+                        "SELECT code, currency FROM accounts WHERE id = 1"
+                    ).fetchone(), ("1000", "USD"))
+                self.assertEqual(self.balance(1), 1500)
+
+    def test_entry_of_a_draft_cannot_change_or_go(self):
+        self.draft("dep-1", [(1, "debit", 1500, "USD")])
+        self.refused("entries are append-only",
+                     "UPDATE entries SET amount_minor = 1 WHERE account_id = 1")
+        self.refused("entries are append-only",
+                     "DELETE FROM entries WHERE account_id = 1")
+
+    def test_direction_is_debit_or_credit(self):
+        transaction_id = self.draft("dep-1", [])
+        for direction in ("refund", "DEBIT", ""):
+            with self.subTest(direction=direction):
+                self.refused(
+                    "CHECK constraint failed",
+                    "INSERT INTO entries (transaction_id, account_id,"
+                    " direction, amount_minor, currency)"
+                    " VALUES (?, 1, ?, 100, 'USD')",
+                    (transaction_id, direction))
+
+    def test_posted_is_0_or_1(self):
+        transaction_id = self.draft("dep-1", [
+            (1, "debit", 1500, "USD"), (2, "credit", 1500, "USD")])
+        self.refused("CHECK constraint failed",
+                     "UPDATE transactions SET posted = 2 WHERE id = ?",
+                     (transaction_id,))
+
+    def test_balance_counts_posted_transactions_only(self):
+        transaction_id = self.draft("dep-1", [
+            (1, "debit", 1500, "USD"), (2, "credit", 1500, "USD")])
+        self.assertEqual(self.balance(1), 0)
+        self.assertEqual(self.balance(2), 0)
+        self.post(transaction_id)
+        self.assertEqual(self.balance(1), 1500)
+        self.assertEqual(self.balance(2), -1500)
+
+    def test_foreign_keys_keep_what_entries_point_to(self):
+        transaction_id = self.draft("dep-1", [(1, "debit", 1500, "USD")])
+        self.refused("FOREIGN KEY constraint failed",
+                     "DELETE FROM accounts WHERE id = 1")
+        self.refused("FOREIGN KEY constraint failed",
+                     "DELETE FROM transactions WHERE id = ?",
+                     (transaction_id,))
+        self.refused(
+            "FOREIGN KEY constraint failed",
+            "INSERT INTO entries (transaction_id, account_id, direction,"
+            " amount_minor, currency) VALUES (?, 99, 'debit', 1, 'USD')",
+            (transaction_id,))
+        self.refused(
+            "FOREIGN KEY constraint failed",
+            "INSERT INTO entries (transaction_id, account_id, direction,"
+            " amount_minor, currency) VALUES (99, 1, 'debit', 1, 'USD')")
+
     def test_transaction_cannot_be_inserted_posted(self):
         self.refused(
             "a transaction is inserted with posted = 0",

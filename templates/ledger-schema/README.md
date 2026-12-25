@@ -29,7 +29,7 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 18 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update, a delete or a replace of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
+It runs 24 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update, a delete or a replace of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
 
 ## What it does not cover
 
