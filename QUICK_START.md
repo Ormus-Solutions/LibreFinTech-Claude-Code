@@ -17,7 +17,7 @@ This is the smallest end-to-end payment flow that wouldn't embarrass you in prod
 ## Prerequisites
 
 - A Stripe test account (free at stripe.com)
-- Node.js 18+ or Python 3.11+ (examples below in TypeScript; Python equivalent in `examples/python/`)
+- Node.js 18+ or Python 3.11+ (examples below in TypeScript)
 - PostgreSQL 14+ for the ledger
 - Claude Code installed
 - LibreFinTech plugins installed (see below)
@@ -157,7 +157,7 @@ You have:
 - A double-entry ledger that tracks money correctly
 - A reconciliation report
 
-This is the minimum-viable payment system. It's not feature-complete — refunds, partial refunds, chargebacks, multi-currency, FX, escrow are all separate plugins (see `/refund`, `/chargeback`, `/pricing`).
+This is the minimum-viable payment system. It's not feature-complete — refunds, partial refunds, chargebacks, multi-currency, FX, escrow are all separate plugins (see `/payments refund`, `/payments dispute`, `/pricing`).
 
 ## What's next
 

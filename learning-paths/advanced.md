@@ -83,11 +83,8 @@ Financial systems are 24/7. Build:
 
 ## Read deeper
 
-- [`docs/soc2-prep`](../docs/) — SOC 2 control mapping + evidence collection
-- [`docs/pci-scope-minimization`](../docs/) — keeping PCI scope tight
-- [`docs/multi-region-settlement`](../docs/) — patterns for global ops
-- [`docs/regulatory-reporting`](../docs/) — per-jurisdiction filing requirements
-- [`docs/live-ops-runbooks`](../docs/) — incident response, capacity, alerting
+- [`financial-security`](../plugins/financial-security/skills/fin-security-patterns/SKILL.md) — keeping PCI scope tight
+- [`regulatory-compliance`](../plugins/regulatory-compliance/skills/compliance-patterns/SKILL.md) — per-jurisdiction filing requirements
 
 ## What's still hard
 

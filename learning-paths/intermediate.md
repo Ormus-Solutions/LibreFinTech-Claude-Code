@@ -58,10 +58,9 @@ Customer pays. Stripe holds the money. Three days later it's supposed to settle 
 
 ## Read deeper
 
-- [`docs/dispute-defense`](../docs/) — chargeback response evidence packaging
-- [`docs/reconciliation-patterns`](../docs/) — daily reconciliation workflows
-- [`docs/multi-currency-patterns`](../docs/) — FX, snapshots, rounding accounts
-- [`docs/incident-response`](../docs/) — playbooks for provider outages, fraud waves
+- [`fraud-detection`](../plugins/fraud-detection/skills/fraud-detection/SKILL.md) — chargeback response evidence packaging
+- [`reconciliation`](../plugins/reconciliation/skills/reconciliation-patterns/SKILL.md) — daily reconciliation workflows
+- [`ledger-design`](../plugins/ledger-design/skills/ledger-design/SKILL.md) — FX, snapshots, rounding accounts
 
 ## What's next
 
