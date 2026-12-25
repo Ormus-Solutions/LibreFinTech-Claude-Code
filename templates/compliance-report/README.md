@@ -8,7 +8,7 @@ This is an engineering scaffold for collecting evidence. A reviewer or an audito
 
 It is not legal or compliance advice. It does not say what a regulation requires, which events you must keep, or whether a control passed. Legal interpretation and sign-off stay with the operator's compliance function.
 
-`evidence_export.py` reads a JSON list of events. Each event has six text fields: `id`, `timestamp`, `actor`, `action`, `resource`, `outcome`. An event with a missing field, or an id that appears twice, stops the export. The script writes:
+`evidence_export.py` reads a JSON list of events. Each event has six text fields: `id`, `timestamp`, `actor`, `action`, `resource`, `outcome`. An event with a missing, empty or non-text field, or an id that appears twice, stops the export. The script writes:
 
 - `evidence-<date>.json`: the report date, the event count, the first and last event time, counts by action and by outcome, the events ordered by timestamp and id, and `content_hash`.
 - `evidence-<date>.md`: the same content as tables.
@@ -24,7 +24,7 @@ python3 evidence_export.py sample_events.json --out out --date 2026-01-07
 python3 evidence_export.py --verify out/evidence-2026-01-07.json
 ```
 
-The first command prints the two file paths and the hash. The second builds the report again from the events in the file and compares the two. It prints `report matches` and exits 0; after an edit to the events, the hash, the event count, the period or a count table in the file it prints `report does not match` and exits 1, as it does for a file that is not a report. It accepts any report date that is a valid date, and it does not read the Markdown file. Without `--date` the report takes today's date in UTC.
+The first command prints the two file paths and the hash. The second builds the report again from the events in the file and compares the two. It prints `report matches` and exits 0; after an edit to the events, the hash, the event count, the period or a count table in the file it prints `report does not match` and exits 1, as it does for a file that is not a report. The compare is on the JSON text, so a count rewritten as `4.0` or `true` does not match either. It accepts any report date that is a valid date, and it does not read the Markdown file. Without `--date` the report takes today's date in UTC.
 
 ## Run the test
 
@@ -34,7 +34,7 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 11 tests. No network, no account, nothing to install.
+It runs 19 tests. No network, no account, nothing to install.
 
 ## What it does not cover
 

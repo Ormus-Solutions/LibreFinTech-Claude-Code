@@ -138,13 +138,16 @@ def verify(report):
     The report is built again from its events and its date, and the two are
     compared: the hash, the count, the period, both count tables and the
     order of the events. A field that the export does not write fails too.
+    The two are compared as JSON text, so a count written as 4.0 or as true
+    fails although Python calls it equal to 4 or to 1.
     """
     if not isinstance(report, dict):
         return False
     try:
         datetime.date.fromisoformat(report.get("report_date"))
-        return report == build_report(
-            report.get("events"), report["report_date"])
+        rebuilt = build_report(report.get("events"), report["report_date"])
+        return (json.dumps(report, sort_keys=True)
+                == json.dumps(rebuilt, sort_keys=True))
     except (TypeError, ValueError):
         return False
 
@@ -161,7 +164,7 @@ def main(argv=None):
         try:
             with open(args.verify, encoding="utf-8") as handle:
                 ok = verify(json.load(handle))
-        except ValueError:  # not JSON, or not UTF-8 text
+        except (ValueError, RecursionError):  # not JSON, not UTF-8, too deep
             ok = False
         print("report matches" if ok else "report does not match")
         return 0 if ok else 1
@@ -173,7 +176,7 @@ def main(argv=None):
         datetime.date.fromisoformat(report_date)
         with open(args.events, encoding="utf-8") as handle:
             report = build_report(json.load(handle), report_date)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         print("evidence_export: %s" % error, file=sys.stderr)
         return 2
     for path in write_report(report, args.out):

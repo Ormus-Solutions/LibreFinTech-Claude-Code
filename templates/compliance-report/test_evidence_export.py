@@ -1,8 +1,11 @@
 import contextlib
 import copy
+import datetime
+import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -71,6 +74,81 @@ class EvidenceExportTest(unittest.TestCase):
         del events[0]["actor"]
         with self.assertRaises(ValueError):
             evidence_export.build_report(events, "2026-01-07")
+
+    def test_event_with_an_empty_or_non_text_field_is_refused(self):
+        for value in ("", 7, None, ["user-1001"]):
+            with self.subTest(value=value):
+                events = sample_events()
+                events[0]["actor"] = value
+                with self.assertRaises(ValueError):
+                    evidence_export.build_report(events, "2026-01-07")
+
+    def test_hash_changes_when_an_event_is_added_or_removed(self):
+        events = sample_events()
+        before = evidence_export.build_report(events, "2026-01-07")
+        added = evidence_export.build_report(
+            events + [dict(events[0], id="evt-0005")], "2026-01-07")
+        removed = evidence_export.build_report(events[1:], "2026-01-07")
+        self.assertEqual(
+            len({before["content_hash"], added["content_hash"],
+                 removed["content_hash"]}), 3)
+
+    def test_events_are_ordered_by_timestamp_then_id(self):
+        def event(event_id, timestamp):
+            return dict(sample_events()[0], id=event_id, timestamp=timestamp)
+
+        report = evidence_export.build_report([
+            event("b", "2026-01-05T09:00:00Z"),
+            event("c", "2026-01-05T08:00:00Z"),
+            event("a", "2026-01-05T09:00:00Z"),
+        ], "2026-01-07")
+        self.assertEqual(
+            [item["id"] for item in report["events"]], ["c", "a", "b"])
+        self.assertEqual(report["period"], {
+            "first_event": "2026-01-05T08:00:00Z",
+            "last_event": "2026-01-05T09:00:00Z"})
+
+    def test_hash_is_over_canonical_json_in_utf8(self):
+        events = [{"timestamp": "2026-01-05T08:30:11Z", "id": "evt-1",
+                   "resource": "role/approver", "outcome": "allowed",
+                   "actor": "Zo\u00eb", "action": "role.grant"}]
+        canonical = (
+            '[{"action":"role.grant","actor":"Zo\u00eb","id":"evt-1",'
+            '"outcome":"allowed","resource":"role/approver",'
+            '"timestamp":"2026-01-05T08:30:11Z"}]')
+        self.assertEqual(
+            evidence_export.build_report(events, "2026-01-07")["content_hash"],
+            "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest())
+
+    def test_markdown_keeps_each_event_in_one_row(self):
+        events = sample_events()
+        events[0]["resource"] = "refund/a|b\nc"
+        report = evidence_export.build_report(events, "2026-01-07")
+        lines = evidence_export.render_markdown(report).splitlines()
+        rows = lines[lines.index("## Events") + 4:]
+        self.assertEqual(len(rows), len(events))
+        for row, item in zip(rows, report["events"]):
+            self.assertTrue(row.startswith(
+                "| %s | %s | " % (item["timestamp"], item["id"])))
+        self.assertIn("| refund/a\\|b c |", "\n".join(rows))
+
+    def test_default_date_is_today_in_utc(self):
+        # At any moment the date in one of these two zones is not the
+        # date in UTC, so a local date would fail in one of the runs.
+        script = os.path.join(HERE, "evidence_export.py")
+        for zone in ("Etc/GMT+12", "Etc/GMT-14"):
+            with self.subTest(zone=zone):
+                with tempfile.TemporaryDirectory() as out_dir:
+                    utc = datetime.timezone.utc
+                    before = datetime.datetime.now(utc).date().isoformat()
+                    subprocess.run(
+                        [sys.executable, script, SAMPLE, "--out", out_dir],
+                        env=dict(os.environ, TZ=zone), check=True,
+                        stdout=subprocess.DEVNULL)
+                    after = datetime.datetime.now(utc).date().isoformat()
+                    self.assertIn(sorted(os.listdir(out_dir))[0], (
+                        "evidence-%s.json" % before,
+                        "evidence-%s.json" % after))
 
     def test_duplicate_event_id_is_refused(self):
         events = sample_events()
@@ -147,8 +225,31 @@ class EvidenceExportTest(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertEqual(output.getvalue(), "report does not match\n")
 
+    def test_verify_tells_a_count_from_a_value_that_equals_it(self):
+        # In Python 4 == 4.0 and 1 == True, so a plain compare lets these
+        # edits through.
+        report = evidence_export.build_report(sample_events(), "2026-01-07")
+        self.assertEqual(report["counts_by_action"]["role.grant"], 1)
+        edited = copy.deepcopy(report)
+        edited["event_count"] = 4.0
+        self.assertFalse(evidence_export.verify(edited))
+        edited = copy.deepcopy(report)
+        edited["counts_by_action"]["role.grant"] = True
+        self.assertFalse(evidence_export.verify(edited))
+
+    def test_input_that_is_nested_too_deep_is_refused(self):
+        with tempfile.TemporaryDirectory() as out_dir:
+            path = os.path.join(out_dir, "events.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("[" * 200000)
+            with contextlib.redirect_stderr(io.StringIO()):
+                status = evidence_export.main([path, "--out", out_dir])
+            self.assertEqual(status, 2)
+            self.assertEqual(os.listdir(out_dir), ["events.json"])
+
     def test_verify_of_a_file_that_is_not_a_report_fails(self):
-        for content in (b"[]", b'"x"', b"not json", b"\xff\xfe"):
+        for content in (b"[]", b'"x"', b"not json", b"\xff\xfe",
+                        b"[" * 200000):
             with self.subTest(content=content):
                 with tempfile.TemporaryDirectory() as out_dir:
                     path = os.path.join(out_dir, "report.json")
