@@ -26,6 +26,58 @@ def sign(secret, timestamp, body):
     return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 
+# The values a statement of `work` may carry. sqlite3 binds exactly these
+# types itself; any other value is first handed to an adapter, which is
+# Python code that would run in the middle of the statement.
+_PLAIN = (type(None), int, float, str, bytes)
+
+
+def _plain(parameters):
+    parameters = tuple(parameters)
+    for value in parameters:
+        if type(value) not in _PLAIN:
+            raise TypeError(
+                "a parameter must be None, int, float, str or bytes, not %s"
+                % type(value).__name__)
+    return parameters
+
+
+class Transaction:
+    """What `work` is given: two ways to run one SQL statement each.
+
+    Every statement runs in the store's transaction, to its end, before the
+    method returns. The connection itself is not handed out, so `work` has
+    no `commit()`, `rollback()`, `close()`, `executescript()`, cursor or
+    `set_authorizer()` to call. Parameters are positional (`?`), each one
+    None, int, float, str or bytes; another type raises TypeError before
+    the statement runs.
+
+    After `work` has returned or raised, both methods raise RuntimeError.
+    """
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, sql, parameters=()):
+        """Run one statement. Returns its rows as a list of tuples."""
+        parameters = _plain(parameters)
+        return self._open().execute(sql, parameters).fetchall()
+
+    def executemany(self, sql, rows):
+        """Run one statement once for each row of parameters.
+
+        `rows` is read to its end before the statement starts, so a
+        generator cannot run other statements between two rows.
+        """
+        rows = [_plain(row) for row in rows]
+        self._open().executemany(sql, rows)
+
+    def _open(self):
+        if self._connection is None:
+            raise RuntimeError("the transaction of this event has ended")
+        return self._connection
+
+
 class EventStore:
     """Processed event ids, kept in a table whose primary key is the event id.
 
@@ -48,27 +100,27 @@ class EventStore:
     def __init__(self, path, timeout=5.0):
         # cached_statements=0: every statement is compiled when it is run,
         # so the authorizer below sees each statement of `work`.
-        self.connection = sqlite3.connect(
+        self._connection = sqlite3.connect(
             path, timeout=timeout, isolation_level=None, cached_statements=0)
         try:
-            self.connection.execute(
-                "CREATE TABLE IF NOT EXISTS webhook_events ("
+            self._connection.execute(
+                "CREATE TABLE IF NOT EXISTS main.webhook_events ("
                 " event_id TEXT PRIMARY KEY,"
                 " received_at INTEGER NOT NULL)"
             )
         except BaseException:
-            self.connection.close()
+            self._connection.close()
             raise
 
     def close(self):
-        self.connection.close()
+        self._connection.close()
 
     def process_once(self, event_id, received_at, work):
-        """Record `event_id` and run `work(connection)` in one transaction.
+        """Record `event_id` and run `work(transaction)` in one transaction.
 
         Returns True when the event is new: the record and what `work` wrote
-        through `connection` are committed together. Returns False when the
-        id is already recorded; `work` is not called.
+        through `transaction` (a Transaction) are committed together.
+        Returns False when the id is already recorded; `work` is not called.
 
         In these cases the transaction is rolled back, nothing of the
         event is recorded, and the error propagates, so the sender's retry
@@ -81,46 +133,53 @@ class EventStore:
           constraint you added, a `received_at` of None). That is an error,
           not a duplicate.
 
-        `work` must write through the connection it is given, and must not
-        end the transaction or touch the store's table. While `work` runs,
-        the connection refuses these with sqlite3.DatabaseError ("not
-        authorized"): COMMIT, ROLLBACK and BEGIN, which covers
-        `connection.commit()`, `connection.rollback()`, `with connection:`
-        and `connection.executescript()`; INSERT, UPDATE, DELETE, DROP,
-        ALTER, CREATE INDEX and CREATE TRIGGER on `webhook_events`; and a
-        second call of this store. Savepoints of `work` are its own
-        business: the store has none, so no name can collide.
+        `work` writes through the two methods of `transaction` and nothing
+        else. While it runs, SQLite's authorizer on the connection refuses
+        these statements with sqlite3.DatabaseError ("not authorized"):
+
+        - COMMIT, END, ROLLBACK and BEGIN: the transaction is the store's.
+        - PRAGMA and ATTACH: the connection's settings and its one
+          database file are the store's.
+        - INSERT, UPDATE, DELETE, DROP, ALTER, CREATE INDEX and CREATE
+          TRIGGER on `webhook_events`, also from a trigger on another
+          table, and CREATE TABLE or CREATE VIEW of that name, temporary
+          ones included.
+        - A second call of this store.
+
+        The store's own statements name `main.webhook_events`, so a
+        temporary table that got the name another way (ALTER TABLE ...
+        RENAME TO) is not read or written by the store. Savepoints of
+        `work` are its own business: the store has none, so no name can
+        collide.
 
         A statement of `work` can roll the transaction back by itself
         (INSERT OR ROLLBACK, RAISE(ROLLBACK) in a trigger). Nothing of the
-        event is recorded then, and the connection refuses every later
-        statement of `work` the same way, so that none is committed
-        outside the transaction. When `work` returns all the same,
-        RuntimeError is raised.
+        event is recorded then, and every later statement of `work` is
+        refused the same way, so that none is committed outside the
+        transaction. When `work` returns all the same, RuntimeError is
+        raised.
 
-        The refusal is the connection's authorizer. After `work` returns,
-        the store checks that the transaction is still open and the record
-        still there; when not, it rolls back what is open and raises
-        RuntimeError. That check is what is left when `work` replaces the
-        authorizer; see the README for what it cannot undo.
+        After `work` returns, the store checks that the transaction is
+        still open and the record still there; when not, it rolls back
+        what is open and raises RuntimeError. The check of the record is
+        there for a `work` that reaches the connection behind the two
+        methods; see the README for what it cannot undo then.
 
-        `work` must not close the connection either: sqlite3.ProgrammingError
+        `work` must not close the store either: sqlite3.ProgrammingError
         propagates, nothing of the event is recorded, and this store cannot
         be used again.
 
         When a ROLLBACK itself raises, its error propagates, and the next
-        call rolls the transaction back before it begins. It does the same
-        with a transaction that was left open on the connection outside
-        `work`.
+        call rolls the transaction back before it begins.
         """
-        connection = self.connection
+        connection = self._connection
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         connection.execute("BEGIN IMMEDIATE")
         try:
             try:
                 connection.execute(
-                    "INSERT INTO webhook_events (event_id, received_at)"
+                    "INSERT INTO main.webhook_events (event_id, received_at)"
                     " VALUES (?, ?)",
                     (event_id, received_at),
                 )
@@ -129,10 +188,12 @@ class EventStore:
                     raise  # another constraint: not recorded, no duplicate
                 new = False
             else:
+                transaction = Transaction(connection)
                 connection.set_authorizer(self._authorize)
                 try:
-                    work(connection)
+                    work(transaction)
                 finally:
+                    transaction._connection = None
                     connection.set_authorizer(None)
                 if not connection.in_transaction:
                     raise RuntimeError(
@@ -150,31 +211,40 @@ class EventStore:
         return new
 
     def _rollback(self):
-        self.connection.execute("ROLLBACK")
+        self._connection.execute("ROLLBACK")
 
     def _recorded(self, event_id):
-        return self.connection.execute(
-            "SELECT 1 FROM webhook_events WHERE event_id = ?",
+        return self._connection.execute(
+            "SELECT 1 FROM main.webhook_events WHERE event_id = ?",
             (event_id,)).fetchone() is not None
 
+    _REFUSED = (
+        sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_PRAGMA,
+        sqlite3.SQLITE_ATTACH)
     # Where SQLite's authorizer names the table of a statement.
     _TABLE_FIRST = (
         sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
-        sqlite3.SQLITE_DROP_TABLE)
+        sqlite3.SQLITE_DROP_TABLE,
+        sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_CREATE_TEMP_TABLE,
+        sqlite3.SQLITE_CREATE_VIEW, sqlite3.SQLITE_CREATE_TEMP_VIEW)
     _TABLE_SECOND = (
         sqlite3.SQLITE_ALTER_TABLE, sqlite3.SQLITE_CREATE_INDEX,
         sqlite3.SQLITE_CREATE_TRIGGER, sqlite3.SQLITE_CREATE_TEMP_TRIGGER)
 
     def _authorize(self, action, arg1, arg2, database, source):
         # Called by SQLite for each statement it compiles while `work` runs:
-        # the transaction and the table are the store's.
-        if action == sqlite3.SQLITE_TRANSACTION:
+        # the transaction, the connection and the table are the store's.
+        if action in self._REFUSED:
             return sqlite3.SQLITE_DENY
-        if action in self._TABLE_FIRST and arg1 == "webhook_events":
+        table = None
+        if action in self._TABLE_FIRST:
+            table = arg1
+        elif action in self._TABLE_SECOND:
+            table = arg2
+        # lower(): a new table or view comes with its name as `work` wrote it.
+        if table is not None and table.lower() == "webhook_events":
             return sqlite3.SQLITE_DENY
-        if action in self._TABLE_SECOND and arg2 == "webhook_events":
-            return sqlite3.SQLITE_DENY
-        if not self.connection.in_transaction:
+        if not self._connection.in_transaction:
             # A statement of `work` rolled the transaction back by itself
             # (INSERT OR ROLLBACK, for one). Another one would be committed
             # at once, outside any transaction.
@@ -191,8 +261,8 @@ def handle(secret, store, timestamp, signature, body, process,
     timestamp  str, the value of the provider's timestamp header
     signature  str, the value of the provider's signature header (hex)
     body       bytes, the raw request body
-    process    callable(event dict, connection), your work for a new event;
-               write through `connection`, the store's own, so that your
+    process    callable(event dict, transaction), your work for a new event;
+               write through `transaction` (a Transaction), so that your
                rows commit or roll back together with the event id
 
     An error from `process` or from the store is not turned into an answer:
@@ -232,6 +302,6 @@ def handle(secret, store, timestamp, signature, body, process,
         # A lone surrogate ("\ud800"): the database cannot store it as text.
         return 400, "bad payload"
     if store.process_once(
-            event_id, now, lambda connection: process(event, connection)):
+            event_id, now, lambda transaction: process(event, transaction)):
         return 200, "processed"
     return 200, "duplicate"
