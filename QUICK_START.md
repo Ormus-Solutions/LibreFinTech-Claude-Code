@@ -27,7 +27,7 @@ This is the smallest end-to-end payment flow that wouldn't embarrass you in prod
 Inside Claude Code:
 
 ```
-/plugin marketplace add HermeticOrmus/LibreFinTech-Claude-Code
+/plugin marketplace add Ormus-Solutions/LibreFinTech-Claude-Code
 /plugin install payment-processing@libre-fintech
 /plugin install ledger-design@libre-fintech
 ```
@@ -35,7 +35,7 @@ Inside Claude Code:
 Or clone and install every plugin through the Claude Code CLI:
 
 ```bash
-git clone https://github.com/HermeticOrmus/LibreFinTech-Claude-Code.git ~/projects/LibreFinTech-Claude-Code
+git clone https://github.com/Ormus-Solutions/LibreFinTech-Claude-Code.git ~/projects/LibreFinTech-Claude-Code
 cd ~/projects/LibreFinTech-Claude-Code
 ./setup.sh
 ```
@@ -45,12 +45,12 @@ Restart Claude Code so it picks up the plugins.
 ### Install in Grok Build
 
 ```bash
-grok plugin marketplace add HermeticOrmus/LibreFinTech-Claude-Code
+grok plugin marketplace add Ormus-Solutions/LibreFinTech-Claude-Code
 grok plugin install payment-processing@LibreFinTech-Claude-Code --trust
 grok plugin install ledger-design@LibreFinTech-Claude-Code --trust
 ```
 
-Or one plugin straight from its folder: `grok plugin install HermeticOrmus/LibreFinTech-Claude-Code#plugins/payment-processing --trust`. From a clone, `./setup.sh --grok` installs every plugin into Grok Build. `libre-fintech-hooks` uses a hook format Grok Build supports, but it has not been verified in a live Grok session yet.
+Or one plugin straight from its folder: `grok plugin install Ormus-Solutions/LibreFinTech-Claude-Code#plugins/payment-processing --trust`. From a clone, `./setup.sh --grok` installs every plugin into Grok Build. `libre-fintech-hooks` uses a hook format Grok Build supports, but it has not been verified in a live Grok session yet.
 
 ## 2. Open Claude Code at your project root
 
