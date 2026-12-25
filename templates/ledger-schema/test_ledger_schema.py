@@ -121,6 +121,72 @@ class LedgerSchemaTest(unittest.TestCase):
                      "DELETE FROM transactions WHERE id = ?",
                      (transaction_id,))
 
+    def test_replace_of_a_posted_entry_is_refused(self):
+        # REPLACE removes the old row without the delete trigger unless
+        # recursive_triggers is ON. The rule must hold with it off.
+        self.assertEqual(
+            self.db.execute("PRAGMA recursive_triggers").fetchone()[0], 0)
+        self.posted_deposit()
+        other = self.draft("dep-2", [])
+        entry_id = self.db.execute(
+            "SELECT id FROM entries WHERE account_id = 1").fetchone()[0]
+        self.refused(
+            "entries are append-only",
+            "INSERT OR REPLACE INTO entries (id, transaction_id, account_id,"
+            " direction, amount_minor, currency)"
+            " VALUES (?, ?, 1, 'debit', 1, 'USD')", (entry_id, other))
+        self.assertEqual(self.balance(1), 1500)
+
+    def test_replace_of_a_posted_transaction_is_refused(self):
+        self.assertEqual(
+            self.db.execute("PRAGMA recursive_triggers").fetchone()[0], 0)
+        transaction_id = self.posted_deposit()
+        other = self.draft("dep-2", [])
+        self.refused(
+            "transaction id or reference already exists",
+            "INSERT OR REPLACE INTO transactions (id, reference, description)"
+            " VALUES (?, 'dep-1', 'changed')", (transaction_id,))
+        self.refused(
+            "transaction id or reference already exists",
+            "INSERT OR REPLACE INTO transactions (reference, description)"
+            " VALUES ('dep-1', 'changed')")
+        self.refused(
+            "transaction id and reference are fixed",
+            "UPDATE OR REPLACE transactions SET id = ? WHERE id = ?",
+            (transaction_id, other))
+        self.refused(
+            "transaction id and reference are fixed",
+            "UPDATE OR REPLACE transactions SET reference = 'dep-1'"
+            " WHERE id = ?", (other,))
+        row = self.db.execute(
+            "SELECT description, posted FROM transactions WHERE id = ?",
+            (transaction_id,)).fetchone()
+        self.assertEqual(row, ("test", 1))
+        self.assertEqual(self.balance(1), 1500)
+
+    def test_transaction_cannot_be_inserted_posted(self):
+        self.refused(
+            "a transaction is inserted with posted = 0",
+            "INSERT INTO transactions (reference, description, posted)"
+            " VALUES ('pre-1', 'test', 1)")
+
+    def test_account_with_entries_keeps_its_currency(self):
+        self.posted_deposit()
+        self.refused("account with entries keeps its currency",
+                     "UPDATE accounts SET currency = 'EUR' WHERE id = 1")
+        self.refused(
+            "account id already exists",
+            "INSERT OR REPLACE INTO accounts (id, code, name, currency)"
+            " VALUES (1, '1000', 'Cash', 'EUR')")
+        self.refused("account id is fixed",
+                     "UPDATE OR REPLACE accounts SET id = 1 WHERE id = 3")
+        currency = self.db.execute(
+            "SELECT currency FROM account_balances WHERE account_id = 1"
+        ).fetchone()[0]
+        self.assertEqual(currency, "USD")
+        # An account that has no entries yet can still be corrected.
+        self.db.execute("UPDATE accounts SET currency = 'GBP' WHERE id = 3")
+
     def test_amount_must_be_a_positive_integer(self):
         for amount in (0, -5, 10.5, "abc"):
             with self.subTest(amount=amount):
@@ -128,6 +194,15 @@ class LedgerSchemaTest(unittest.TestCase):
                     self.draft("bad-%r" % (amount,), [
                         (1, "debit", amount, "USD")])
                 self.db.rollback()
+
+    def test_whole_number_text_or_float_is_stored_as_an_integer(self):
+        # The INTEGER column converts '100' and 10.0 before the CHECK runs.
+        self.draft("conv-1", [(1, "debit", "100", "USD"),
+                              (2, "credit", 10.0, "USD")])
+        stored = self.db.execute(
+            "SELECT amount_minor, typeof(amount_minor) FROM entries"
+            " ORDER BY id").fetchall()
+        self.assertEqual(stored, [(100, "integer"), (10, "integer")])
 
     def test_entry_currency_must_match_its_account(self):
         with self.assertRaises(sqlite3.IntegrityError) as caught:

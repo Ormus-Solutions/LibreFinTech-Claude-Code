@@ -6,10 +6,10 @@ A double-entry ledger schema in one file, [`schema.sql`](schema.sql), with a tes
 
 A starting point for a ledger where the database, not the application, holds the rules:
 
-- **Integer minor units.** `amount_minor` is an integer (cents for USD). A float or a text value is refused by a `CHECK`, and so is zero or a negative amount: the direction of an entry is its `direction` column, `debit` or `credit`.
-- **A currency on every entry.** An entry's currency must be the currency of its account.
-- **Debits equal credits.** A transaction starts with `posted = 0`. Setting `posted = 1` is refused unless the transaction has entries and, for each currency, its debits equal its credits.
-- **Append-only.** An `UPDATE` or `DELETE` on `entries` is always refused. A posted transaction cannot be changed, deleted or set back to not posted, and takes no new entries. A correction is a new transaction that reverses the old one.
+- **Integer minor units.** `amount_minor` is an integer (cents for USD). A value that is not a whole number (`10.5`, `'abc'`) is refused by a `CHECK`, and so is zero or a negative amount. SQLite converts a whole number given as text or as a float (`'100'`, `10.0`) to an integer before the check, and stores the integer. The direction is not in the sign: the direction of an entry is its `direction` column, `debit` or `credit`.
+- **A currency on every entry.** An entry's currency must be the currency of its account, and an account that has entries keeps its currency.
+- **Debits equal credits.** A transaction starts with `posted = 0`; an insert with `posted = 1` is refused. Setting `posted = 1` is refused unless the transaction has entries and, for each currency, its debits equal its credits.
+- **Append-only.** An `UPDATE` or `DELETE` on `entries` is always refused. A posted transaction cannot be changed, deleted or set back to not posted, and takes no new entries. The id and the reference of a transaction are fixed, and so is the id of an account. An insert that names an existing id (or an existing transaction reference) is refused, so `INSERT OR REPLACE` and `UPDATE OR REPLACE` cannot swap a row out; this holds with `PRAGMA recursive_triggers` on or off. A correction is a new transaction that reverses the old one.
 - **One post per business event.** `transactions.reference` is unique, so a retry with the same reference does not post twice.
 - **Balances.** The view `account_balances` sums the entries of posted transactions per account.
 
@@ -19,7 +19,7 @@ Write a transaction inside one database transaction: insert the row in `transact
 
 The file is written for SQLite and tested on SQLite only, through the `sqlite3` module of the Python standard library (SQLite 3.53.4 with Python 3.14.7 on the machine that ran the test). The rules are triggers that use SQLite's `RAISE(ABORT, ...)`, and the integer check uses SQLite's `typeof()`. For another database, treat the file as a description of the rules and write them again in that database's own terms, with this test as the list of cases to pass.
 
-Each connection must run `PRAGMA foreign_keys = ON;`. SQLite does not enforce foreign keys without it.
+Each connection must run `PRAGMA foreign_keys = ON;`. SQLite does not enforce foreign keys without it, and the schema relies on them to refuse the removal of an account or a transaction that has entries.
 
 ## Run the test
 
@@ -29,7 +29,7 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 12 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update or a delete of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
+It runs 17 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update, a delete or a replace of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
 
 ## What it does not cover
 

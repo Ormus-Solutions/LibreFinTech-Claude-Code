@@ -24,7 +24,7 @@ python3 evidence_export.py sample_events.json --out out --date 2026-01-07
 python3 evidence_export.py --verify out/evidence-2026-01-07.json
 ```
 
-The first command prints the two file paths and the hash. The second prints `hash matches` and exits 0; after an edit to the events in the file it prints `hash does not match` and exits 1. Without `--date` the report takes today's date in UTC.
+The first command prints the two file paths and the hash. The second prints `hash matches` and exits 0; after an edit to the events in the file it prints `hash does not match` and exits 1, as it does for a file that is not a report. Without `--date` the report takes today's date in UTC.
 
 ## Run the test
 
@@ -34,7 +34,7 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 9 tests. No network, no account, nothing to install.
+It runs 10 tests. No network, no account, nothing to install.
 
 ## What it does not cover
 

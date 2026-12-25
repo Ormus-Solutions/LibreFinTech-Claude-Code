@@ -64,6 +64,12 @@ class WebhookHandlerTest(unittest.TestCase):
         status, reason = self.deliver(signature="\u00e9" * 64)
         self.assertEqual((status, reason), (400, "bad signature"))
 
+    def test_signature_that_cannot_be_encoded_is_refused(self):
+        # A lone surrogate, as a server that decodes headers with
+        # surrogateescape passes it on.
+        status, reason = self.deliver(signature="\udcff" * 64)
+        self.assertEqual((status, reason), (400, "bad signature"))
+
     def test_missing_headers_are_refused(self):
         self.assertEqual(self.deliver(signature="")[0], 400)
         self.assertEqual(self.deliver(timestamp="")[0], 400)
@@ -103,6 +109,27 @@ class WebhookHandlerTest(unittest.TestCase):
         self.assertEqual(self.recorded(), [])
         self.assertEqual(self.deliver(), (200, "processed"))
         self.assertEqual(len(self.seen), 1)
+
+    def test_failed_processing_is_rolled_back_in_each_connection_mode(self):
+        def fail(event):
+            raise RuntimeError("downstream is down")
+
+        modes = [{}, {"isolation_level": None}]
+        if sys.version_info >= (3, 12):
+            modes += [{"autocommit": True}, {"autocommit": False}]
+        for mode in modes:
+            with self.subTest(mode=mode):
+                self.connection = sqlite3.connect(":memory:", **mode)
+                self.addCleanup(self.connection.close)
+                self.store = webhook_handler.EventStore(self.connection)
+                self.seen = []
+                with self.assertRaises(RuntimeError):
+                    self.deliver(process=fail)
+                self.assertEqual(self.recorded(), [])
+                self.assertEqual(self.deliver(), (200, "processed"))
+                self.assertEqual(self.deliver(), (200, "duplicate"))
+                self.assertEqual(len(self.seen), 1)
+                self.assertEqual(self.recorded(), ["evt_1"])
 
     def test_payload_without_an_id_is_refused(self):
         status, reason = self.deliver(body=b'{"type": "payment.settled"}')

@@ -133,6 +133,8 @@ def write_report(report, out_dir):
 
 def verify(report):
     """True when the report's hash and count still match its events."""
+    if not isinstance(report, dict):
+        return False
     events = report.get("events")
     try:
         return (normalize(events) == events
@@ -151,8 +153,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.verify:
-        with open(args.verify, encoding="utf-8") as handle:
-            ok = verify(json.load(handle))
+        try:
+            with open(args.verify, encoding="utf-8") as handle:
+                ok = verify(json.load(handle))
+        except ValueError:  # not JSON, or not UTF-8 text
+            ok = False
         print("hash matches" if ok else "hash does not match")
         return 0 if ok else 1
     if not args.events or not args.out:

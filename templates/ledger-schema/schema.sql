@@ -14,6 +14,12 @@
 --
 -- Each connection must run: PRAGMA foreign_keys = ON;
 -- SQLite does not enforce foreign keys without it.
+--
+-- INSERT OR REPLACE and UPDATE OR REPLACE remove the row they collide with
+-- and, unless PRAGMA recursive_triggers is ON, fire no delete trigger for
+-- it. The insert guards and the fixed keys below close that path, so the
+-- rules hold with that pragma on or off. Give a row a new id (or leave the
+-- id out); an insert that names an existing id is refused.
 
 CREATE TABLE accounts (
     id        INTEGER PRIMARY KEY,
@@ -45,11 +51,45 @@ CREATE TABLE entries (
 CREATE INDEX entries_transaction_id ON entries (transaction_id);
 CREATE INDEX entries_account_id ON entries (account_id);
 
+-- An account is not replaced, and its id is fixed. Its currency is fixed
+-- once it has entries: they were checked against it when they were inserted.
+CREATE TRIGGER accounts_insert_guard
+BEFORE INSERT ON accounts
+BEGIN
+    SELECT RAISE(ABORT, 'account id already exists')
+    WHERE EXISTS (SELECT 1 FROM accounts WHERE id = NEW.id);
+END;
+
+CREATE TRIGGER accounts_update_guard
+BEFORE UPDATE ON accounts
+BEGIN
+    SELECT RAISE(ABORT, 'account id is fixed')
+    WHERE NEW.id <> OLD.id;
+    SELECT RAISE(ABORT, 'account with entries keeps its currency')
+    WHERE NEW.currency <> OLD.currency
+      AND EXISTS (SELECT 1 FROM entries WHERE account_id = OLD.id);
+END;
+
+-- A transaction starts not posted, and never replaces another one.
+CREATE TRIGGER transactions_insert_guard
+BEFORE INSERT ON transactions
+BEGIN
+    SELECT RAISE(ABORT, 'a transaction is inserted with posted = 0')
+    WHERE NEW.posted <> 0;
+    SELECT RAISE(ABORT, 'transaction id or reference already exists')
+    WHERE EXISTS (
+        SELECT 1 FROM transactions
+        WHERE id = NEW.id OR reference = NEW.reference
+    );
+END;
+
 -- An entry joins only a transaction that is not posted yet, and only an
--- account of the same currency.
+-- account of the same currency. It never replaces another entry.
 CREATE TRIGGER entries_insert_guard
 BEFORE INSERT ON entries
 BEGIN
+    SELECT RAISE(ABORT, 'entries are append-only')
+    WHERE EXISTS (SELECT 1 FROM entries WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'transaction is already posted')
     WHERE (SELECT posted FROM transactions WHERE id = NEW.transaction_id) = 1;
     SELECT RAISE(ABORT, 'entry currency differs from account currency')
@@ -90,6 +130,14 @@ BEGIN
                        ELSE -amount_minor
                    END) <> 0
     );
+END;
+
+-- The id and the reference of a transaction are fixed, posted or not.
+CREATE TRIGGER transactions_keys_fixed
+BEFORE UPDATE ON transactions
+WHEN NEW.id <> OLD.id OR NEW.reference <> OLD.reference
+BEGIN
+    SELECT RAISE(ABORT, 'transaction id and reference are fixed');
 END;
 
 -- A posted transaction is fixed.

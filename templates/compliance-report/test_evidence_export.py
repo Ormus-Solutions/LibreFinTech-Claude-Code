@@ -114,6 +114,20 @@ class EvidenceExportTest(unittest.TestCase):
                 self.assertEqual(
                     evidence_export.main(["--verify", json_path]), 1)
 
+    def test_verify_of_a_file_that_is_not_a_report_fails(self):
+        for content in (b"[]", b'"x"', b"not json", b"\xff\xfe"):
+            with self.subTest(content=content):
+                with tempfile.TemporaryDirectory() as out_dir:
+                    path = os.path.join(out_dir, "report.json")
+                    with open(path, "wb") as handle:
+                        handle.write(content)
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        status = evidence_export.main(["--verify", path])
+                    self.assertEqual(status, 1)
+                    self.assertEqual(output.getvalue(),
+                                     "hash does not match\n")
+
     def test_bad_date_is_refused(self):
         with tempfile.TemporaryDirectory() as out_dir:
             with contextlib.redirect_stderr(io.StringIO()):

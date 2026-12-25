@@ -49,8 +49,14 @@ class EventStore:
         Returns False when the id is already recorded. When `work` raises, the
         record is rolled back and the error propagates, so the sender's retry
         is processed instead of being dropped as a duplicate.
+
+        The transaction is opened and closed here with BEGIN, COMMIT and
+        ROLLBACK, so the rollback also happens on a connection in autocommit
+        mode, where `with connection:` opens no transaction.
         """
-        with self.connection:
+        if not self.connection.in_transaction:
+            self.connection.execute("BEGIN")
+        try:
             try:
                 self.connection.execute(
                     "INSERT INTO webhook_events (event_id, received_at)"
@@ -58,9 +64,18 @@ class EventStore:
                     (event_id, received_at),
                 )
             except sqlite3.IntegrityError:
+                self._end("ROLLBACK")
                 return False
             work()
+        except BaseException:
+            self._end("ROLLBACK")
+            raise
+        self._end("COMMIT")
         return True
+
+    def _end(self, statement):
+        if self.connection.in_transaction:
+            self.connection.execute(statement)
 
 
 def handle(secret, store, timestamp, signature, body, process,
@@ -81,10 +96,13 @@ def handle(secret, store, timestamp, signature, body, process,
         sent_at = int(timestamp)
     except ValueError:
         return 400, "bad timestamp"
+    try:
+        sent = signature.encode("utf-8")
+    except UnicodeEncodeError:
+        return 400, "bad signature"
     # Constant-time compare: `==` returns at the first differing byte, which
     # leaks how much of a guessed signature was right.
-    if not hmac.compare_digest(expected.encode("ascii"),
-                               signature.encode("utf-8")):
+    if not hmac.compare_digest(expected.encode("ascii"), sent):
         return 400, "bad signature"
     # The timestamp is covered by the signature, so it is trusted only after
     # the compare. A captured delivery cannot be replayed after the window.
