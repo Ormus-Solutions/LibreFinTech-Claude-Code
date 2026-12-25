@@ -53,29 +53,88 @@ class EventStore:
         The transaction is opened and closed here with BEGIN, COMMIT and
         ROLLBACK, so the rollback also happens on a connection in autocommit
         mode, where `with connection:` opens no transaction.
+
+        Call it on a connection with no open transaction of your own: when
+        one is open, RuntimeError is raised before anything is written. A
+        connection made with autocommit=False (Python 3.12 and later) always
+        has one open, so there the store joins it and ends it with commit()
+        or rollback(): a duplicate undoes only its own insert, and a new
+        event commits what was pending.
+
+        `work` must not commit or roll back on this connection. When it does,
+        the record is deleted, so the event is left for a retry: an error
+        from `work` propagates, and a `work` that returned gets RuntimeError.
+        What `work` committed itself stays committed.
         """
-        if not self.connection.in_transaction:
-            self.connection.execute("BEGIN")
+        connection = self.connection
+        if connection.in_transaction and not self._always_open():
+            raise RuntimeError(
+                "the connection has an open transaction; process_once"
+                " opens and closes its own")
+        opened = not connection.in_transaction
+        if opened:
+            connection.execute("BEGIN")
+        # The savepoint undoes this insert alone, and it is gone as soon as
+        # `work` commits or rolls back, which is how that is noticed.
+        connection.execute("SAVEPOINT webhook_event")
         try:
-            try:
-                self.connection.execute(
-                    "INSERT INTO webhook_events (event_id, received_at)"
-                    " VALUES (?, ?)",
-                    (event_id, received_at),
-                )
-            except sqlite3.IntegrityError:
-                self._end("ROLLBACK")
-                return False
+            connection.execute(
+                "INSERT INTO webhook_events (event_id, received_at)"
+                " VALUES (?, ?)",
+                (event_id, received_at),
+            )
+        except sqlite3.IntegrityError:
+            self._undo(opened)
+            return False
+        try:
             work()
         except BaseException:
-            self._end("ROLLBACK")
+            if not self._undo(opened):
+                self._forget(event_id)
             raise
+        try:
+            connection.execute("RELEASE webhook_event")
+        except sqlite3.OperationalError:
+            self._forget(event_id)
+            raise RuntimeError(
+                "work must not commit or roll back on the store's"
+                " connection; the event is left for a retry") from None
         self._end("COMMIT")
         return True
 
+    def _always_open(self):
+        # True for sqlite3.connect(..., autocommit=False), where commit()
+        # and rollback() end one transaction and open the next.
+        return getattr(self.connection, "autocommit", None) is False
+
     def _end(self, statement):
-        if self.connection.in_transaction:
+        if not self._always_open():
             self.connection.execute(statement)
+        elif statement == "COMMIT":
+            self.connection.commit()
+        else:
+            self.connection.rollback()
+
+    def _undo(self, opened):
+        """Roll the insert back. False when the savepoint is gone."""
+        try:
+            self.connection.execute("ROLLBACK TO webhook_event")
+            self.connection.execute("RELEASE webhook_event")
+        except sqlite3.OperationalError:
+            return False
+        if opened:
+            self._end("ROLLBACK")
+        return True
+
+    def _forget(self, event_id):
+        """Delete a record that `work` committed, in a transaction of its own."""
+        if self.connection.in_transaction:
+            self._end("ROLLBACK")
+        if not self.connection.in_transaction:
+            self.connection.execute("BEGIN")
+        self.connection.execute(
+            "DELETE FROM webhook_events WHERE event_id = ?", (event_id,))
+        self._end("COMMIT")
 
 
 def handle(secret, store, timestamp, signature, body, process,

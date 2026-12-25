@@ -10,6 +10,11 @@ A payment provider sends the same event more than once, and anyone can post to a
 2. **Replay window.** A delivery whose signed timestamp is more than 300 seconds from now is refused (`TOLERANCE_SECONDS`).
 3. **Process once.** The event id is inserted into a table whose primary key is that id, in the same database transaction as your work. A second delivery of the id hits the unique key and is answered as a duplicate. When your work raises, the insert is rolled back, so the provider's retry is processed. `EventStore` opens and closes that transaction itself (`BEGIN`, then `COMMIT` or `ROLLBACK`), so this also holds on a `sqlite3` connection in autocommit mode.
 
+   Two rules come with that transaction, and the test covers both:
+
+   - Give `EventStore` a connection with no open transaction of your own. When one is open, `handle()` raises `RuntimeError` before it writes anything, and your pending work stays as it was. A connection made with `autocommit=False` (Python 3.12 and later) always has a transaction open, so the store cannot tell: there a duplicate undoes only its own insert, and a new event commits what was pending.
+   - Your work must not commit or roll back on that connection (`with connection:` commits). When it does, the store deletes the event id again, so the retry is processed: an error from your work propagates, and work that returned gets a `RuntimeError`. What your work committed itself stays committed, so the retry runs it again.
+
 `handle(...)` returns a status and a reason: `(200, "processed")`, `(200, "duplicate")`, or `400` with `bad signature`, `stale timestamp`, `bad timestamp`, `bad payload` or `missing signature headers`.
 
 ## Run the test
@@ -20,7 +25,7 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 15 tests against an in-memory SQLite database. No network, no account, nothing to install.
+It runs 19 tests against an in-memory SQLite database. No network, no account, nothing to install.
 
 ## Adapt it
 

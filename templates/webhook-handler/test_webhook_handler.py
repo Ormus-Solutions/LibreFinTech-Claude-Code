@@ -10,6 +10,9 @@ import webhook_handler  # noqa: E402
 
 SECRET = b"test_secret"
 NOW = 1_700_000_000
+MODES = [{}, {"isolation_level": None}]
+if sys.version_info >= (3, 12):
+    MODES += [{"autocommit": True}, {"autocommit": False}]
 
 
 class WebhookHandlerTest(unittest.TestCase):
@@ -114,10 +117,7 @@ class WebhookHandlerTest(unittest.TestCase):
         def fail(event):
             raise RuntimeError("downstream is down")
 
-        modes = [{}, {"isolation_level": None}]
-        if sys.version_info >= (3, 12):
-            modes += [{"autocommit": True}, {"autocommit": False}]
-        for mode in modes:
+        for mode in MODES:
             with self.subTest(mode=mode):
                 self.connection = sqlite3.connect(":memory:", **mode)
                 self.addCleanup(self.connection.close)
@@ -130,6 +130,128 @@ class WebhookHandlerTest(unittest.TestCase):
                 self.assertEqual(self.deliver(), (200, "duplicate"))
                 self.assertEqual(len(self.seen), 1)
                 self.assertEqual(self.recorded(), ["evt_1"])
+
+    def connect(self, mode):
+        self.connection = sqlite3.connect(":memory:", **mode)
+        self.addCleanup(self.connection.close)
+        self.store = webhook_handler.EventStore(self.connection)
+        self.seen = []
+        self.connection.execute("CREATE TABLE app (note TEXT)")
+        if self.connection.in_transaction:
+            self.end("COMMIT")
+
+    def end(self, statement):
+        # A connection with autocommit=False is ended through its methods.
+        if getattr(self.connection, "autocommit", None) is False:
+            if statement == "COMMIT":
+                self.connection.commit()
+            else:
+                self.connection.rollback()
+        else:
+            self.connection.execute(statement)
+
+    def drop_pending(self):
+        if self.connection.in_transaction:
+            self.end("ROLLBACK")
+
+    def notes(self):
+        rows = self.connection.execute("SELECT note FROM app ORDER BY note")
+        return [row[0] for row in rows]
+
+    def test_work_that_commits_and_then_fails_leaves_the_event(self):
+        # `with connection:` commits on the store's connection, so the
+        # record is committed with it before the work fails.
+        self.connect({})
+
+        def commit_then_fail(event):
+            with self.connection:
+                self.connection.execute("INSERT INTO app VALUES ('half')")
+            raise RuntimeError("downstream is down")
+
+        with self.assertRaises(RuntimeError) as caught:
+            self.deliver(process=commit_then_fail)
+        self.assertEqual(str(caught.exception), "downstream is down")
+        self.assertEqual(self.recorded(), [])
+        self.assertFalse(self.connection.in_transaction)
+        self.assertEqual(self.deliver(), (200, "processed"))
+        self.assertEqual(self.recorded(), ["evt_1"])
+
+    def test_work_that_ends_the_transaction_is_left_for_a_retry(self):
+        def fail_after(statement):
+            def work(event):
+                self.connection.execute("INSERT INTO app VALUES ('half')")
+                self.end(statement)
+                raise RuntimeError("downstream is down")
+            return work
+
+        def return_after(statement):
+            def work(event):
+                self.connection.execute("INSERT INTO app VALUES ('half')")
+                self.end(statement)
+            return work
+
+        for mode in MODES:
+            for statement in ("COMMIT", "ROLLBACK"):
+                kept = ["half"] if statement == "COMMIT" else []
+                with self.subTest(mode=mode, statement=statement, ends="raise"):
+                    self.connect(mode)
+                    with self.assertRaises(RuntimeError) as caught:
+                        self.deliver(process=fail_after(statement))
+                    self.assertEqual(str(caught.exception),
+                                     "downstream is down")
+                    self.drop_pending()
+                    self.assertEqual(self.recorded(), [])
+                    self.assertEqual(self.notes(), kept)
+                    self.assertEqual(self.deliver(), (200, "processed"))
+                with self.subTest(mode=mode, statement=statement, ends="return"):
+                    self.connect(mode)
+                    with self.assertRaises(RuntimeError) as caught:
+                        self.deliver(process=return_after(statement))
+                    self.assertIn("must not commit or roll back",
+                                  str(caught.exception))
+                    self.drop_pending()
+                    self.assertEqual(self.recorded(), [])
+                    self.assertEqual(self.notes(), kept)
+                    self.assertEqual(self.deliver(), (200, "processed"))
+                    self.assertEqual(self.deliver(), (200, "duplicate"))
+
+    def test_open_transaction_of_the_caller_is_refused(self):
+        for mode in ({}, {"isolation_level": None}):
+            for event_id in ("evt_1", "evt_2"):
+                with self.subTest(mode=mode, event_id=event_id):
+                    self.connect(mode)
+                    self.deliver(event_id="evt_1")
+                    if not self.connection.in_transaction:
+                        self.connection.execute("BEGIN")
+                    self.connection.execute(
+                        "INSERT INTO app VALUES ('pending')")
+                    with self.assertRaises(RuntimeError) as caught:
+                        self.deliver(event_id=event_id)
+                    self.assertIn("open transaction", str(caught.exception))
+                    self.assertEqual(len(self.seen), 1)
+                    self.assertTrue(self.connection.in_transaction)
+                    self.assertEqual(self.notes(), ["pending"])
+                    self.connection.execute("ROLLBACK")
+                    self.assertEqual(self.notes(), [])
+                    self.assertEqual(self.recorded(), ["evt_1"])
+
+    @unittest.skipIf(sys.version_info < (3, 12), "autocommit needs 3.12")
+    def test_pending_work_where_a_transaction_is_always_open(self):
+        # With autocommit=False sqlite3 keeps a transaction open, so the
+        # store cannot tell whether the caller has pending work in it.
+        self.connect({"autocommit": False})
+        self.deliver(event_id="evt_1")
+        self.assertTrue(self.connection.in_transaction)
+        self.connection.execute("INSERT INTO app VALUES ('pending')")
+        self.assertEqual(self.deliver(event_id="evt_1"), (200, "duplicate"))
+        self.assertEqual(self.notes(), ["pending"])
+        self.drop_pending()
+        self.assertEqual(self.notes(), [])
+        self.connection.execute("INSERT INTO app VALUES ('pending')")
+        self.assertEqual(self.deliver(event_id="evt_2"), (200, "processed"))
+        self.drop_pending()
+        self.assertEqual(self.notes(), ["pending"])
+        self.assertEqual(self.recorded(), ["evt_1", "evt_2"])
 
     def test_payload_without_an_id_is_refused(self):
         status, reason = self.deliver(body=b'{"type": "payment.settled"}')
