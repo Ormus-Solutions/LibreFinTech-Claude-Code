@@ -5,13 +5,13 @@ Open banking APIs, PSD2, account aggregation
 ## What's Included
 
 ### Agents
-- **Banking Api Engineer** - Specialized agent for Open banking APIs, PSD2, account aggregation
+- **Banking Api Engineer** - Use this agent when integrating bank data or payment initiation through Plaid, TrueLayer, Tink, Finicity, or a bank's Open Banking API.
 
 ### Commands
-- `/banking-api` - Quick-access command for banking-apis workflows
+- `/banking-api` - Connect bank accounts, fetch accounts and transactions, initiate payments, or debug consent flows through an aggregation or Open Banking API.
 
 ### Skills
-- **Banking Api Patterns** - Pattern library and knowledge base for banking-apis
+- **Banking Api Patterns** - Bank API code: PSD2 SCA, the FAPI 1.0 Advanced profile, a consent state machine, and Plaid integration with webhook-driven updates, plus anti-patterns such as stored bank credentials and missing refresh token rotation.
 
 ## Install
 
@@ -35,23 +35,25 @@ This works in one step on Claude Code 2.1.275 or later; if you already added the
 ## Usage Examples
 
 ```
-# Use the command directly
-/banking-api analyze
+# Generate Plaid Link token for account connection
+/banking-api connect --provider plaid --sandbox
 
-# Use the command with specific input
-/banking-api generate --context "your project"
+# Fetch accounts after UK Open Banking consent
+/banking-api accounts --provider custom --standard uk-ob --consent-id aac-00001
 
-# Reference patterns from the skill
-"Apply banking-api-patterns patterns to this implementation"
+# Get last 30 days transactions for specific account
+/banking-api transactions --account-id 22289 --from 2024-10-01 --to 2024-10-31
+
+# Initiate a domestic GBP payment via UK Open Banking PIS
+/banking-api payments --provider custom --standard uk-ob
 ```
 
 ## Key Patterns
 
-- Follow established conventions for banking-apis
-- Validate inputs before processing
-- Document decisions and rationale
-- Test outputs against requirements
-- Iterate based on feedback
+- Pattern: PSD2 Strong Customer Authentication (SCA)
+- Pattern: FAPI 1.0 Advanced Security Profile
+- Pattern: Consent State Machine
+- Pattern: Plaid Integration with Webhook-Driven Updates
 
 ## Related Plugins
 

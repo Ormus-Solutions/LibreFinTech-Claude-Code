@@ -5,13 +5,13 @@ Dynamic pricing, fee calculation, interest computation
 ## What's Included
 
 ### Agents
-- **Pricing Engineer** - Specialized agent for Dynamic pricing, fee calculation, interest computation
+- **Pricing Engineer** - Use this agent when implementing fee schedules, interest calculations with day-count conventions, options pricing and Greeks, volatility surfaces, insurance premium rating, or real-time spread management.
 
 ### Commands
-- `/pricing` - Quick-access command for pricing-engines workflows
+- `/pricing` - Calculate fees, interest, option prices, or insurance premiums with explicit precision and day-count rules.
 
 ### Skills
-- **Pricing Patterns** - Pattern library and knowledge base for pricing-engines
+- **Pricing Patterns** - Pricing code: compound interest with correct day counts, implied volatility surface interpolation, fee audit trails, and Black-Scholes Greeks, plus anti-patterns such as floats for money.
 
 ## Install
 
@@ -35,23 +35,25 @@ This works in one step on Claude Code 2.1.275 or later; if you already added the
 ## Usage Examples
 
 ```
-# Use the command directly
-/pricing analyze
+# Calculate quarterly AUM fee for $2.5M portfolio
+/pricing fee --product subscription --principal 2500000
 
-# Use the command with specific input
-/pricing generate --context "your project"
+# Compute 90-day ACT/360 interest on $500k at 5.25%
+/pricing interest --principal 500000 --rate 0.0525 --day-count ACT/360 --from 2024-01-15 --to 2024-04-15
 
-# Reference patterns from the skill
-"Apply pricing-patterns patterns to this implementation"
+# Price a call option: SPY $480, 45 DTE, 18% IV, 5.25% risk-free
+/pricing option --product option --principal 480 --strike 480 --vol 0.18 --from 2024-01-01 --to 2024-02-15
+
+# Calculate commercial property insurance premium
+/pricing premium --product insurance --principal 1000000 --rate 0.003
 ```
 
 ## Key Patterns
 
-- Follow established conventions for pricing-engines
-- Validate inputs before processing
-- Document decisions and rationale
-- Test outputs against requirements
-- Iterate based on feedback
+- Pattern: Compound Interest with Correct Day Count
+- Pattern: Implied Volatility Surface Interpolation
+- Pattern: Fee Audit Trail
+- Pattern: Black-Scholes Greeks for Risk Management
 
 ## Related Plugins
 

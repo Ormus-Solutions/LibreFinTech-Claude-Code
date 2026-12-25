@@ -5,13 +5,13 @@ Claims processing, underwriting, policy management
 ## What's Included
 
 ### Agents
-- **Insurtech Engineer** - Specialized agent for Claims processing, underwriting, policy management
+- **Insurtech Engineer** - Use this agent when building insurance systems for carriers or MGAs: quoting and binding, policy versioning and endorsements, claims intake and reserving, underwriting rule engines, premium rating, actuarial data feeds, or reinsurance tracking.
 
 ### Commands
-- `/insurtech` - Quick-access command for insurance-tech workflows
+- `/insurtech` - Generate a quote, bind a policy, process a claim, or produce an insurance regulatory report.
 
 ### Skills
-- **Insurtech Patterns** - Pattern library and knowledge base for insurance-tech
+- **Insurtech Patterns** - Insurance code: policy versioning with an endorsement trail, an FNOL claims workflow with reserve adequacy, a defensible underwriting rule engine, and reinsurance cession tracking, plus anti-patterns such as mutable policy terms.
 
 ## Install
 
@@ -35,23 +35,25 @@ This works in one step on Claude Code 2.1.275 or later; if you already added the
 ## Usage Examples
 
 ```
-# Use the command directly
-/insurtech analyze
+# Generate auto insurance quote for Texas applicant
+/insurtech quote --line-of-business auto --state TX
 
-# Use the command with specific input
-/insurtech generate --context "your project"
+# Bind quoted policy after acceptance
+/insurtech bind --policy-id Q-2024-001234
 
-# Reference patterns from the skill
-"Apply insurtech-patterns patterns to this implementation"
+# Open new claim for property damage
+/insurtech claim --policy-id POL-2024-001234 --line-of-business property
+
+# Generate 5-year loss run for reinsurance renewal
+/insurtech report --line-of-business property --format pdf
 ```
 
 ## Key Patterns
 
-- Follow established conventions for insurance-tech
-- Validate inputs before processing
-- Document decisions and rationale
-- Test outputs against requirements
-- Iterate based on feedback
+- Pattern: Policy Versioning with Endorsement Trail
+- Pattern: Claims FNOL Workflow with Reserve Adequacy
+- Pattern: Underwriting Rule Engine with Regulatory Defensibility
+- Pattern: Reinsurance Cession Tracking
 
 ## Related Plugins
 

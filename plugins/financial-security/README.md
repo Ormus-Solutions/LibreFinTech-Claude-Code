@@ -5,13 +5,13 @@ PCI DSS, encryption, tokenization, secure transactions
 ## What's Included
 
 ### Agents
-- **Finsec Engineer** - Specialized agent for PCI DSS, encryption, tokenization, secure transactions
+- **Finsec Engineer** - Use this agent when reducing PCI DSS scope, tokenizing card numbers, designing KMS or HSM key hierarchies and rotation, encrypting sensitive fields, hardening TLS for financial APIs, or scanning code and data for exposed cardholder data.
 
 ### Commands
-- `/fin-security` - Quick-access command for financial-security workflows
+- `/fin-security` - Audit PCI scope, tokenize card data, rotate encryption keys, or scan for exposed sensitive data.
 
 ### Skills
-- **Fin Security Patterns** - Pattern library and knowledge base for financial-security
+- **Fin Security Patterns** - Security code: PCI scope reduction with a hosted payment page, field-level encryption under a KMS key hierarchy, TLS hardening for financial APIs, and HSM key ceremony documentation, plus anti-patterns such as stored PANs and shared tenant keys.
 
 ## Install
 
@@ -35,23 +35,25 @@ This works in one step on Claude Code 2.1.275 or later; if you already added the
 ## Usage Examples
 
 ```
-# Use the command directly
-/fin-security analyze
+# Run PCI DSS gap assessment for a Level 2 merchant
+/fin-security audit --pci-level 2 --saq-type d
 
-# Use the command with specific input
-/fin-security generate --context "your project"
+# Tokenize a batch of PANs from legacy database migration
+/fin-security tokenize --tokenization-method vault --path ./migration/pan-export.csv
 
-# Reference patterns from the skill
-"Apply fin-security-patterns patterns to this implementation"
+# Rotate DEKs for the payments vault
+/fin-security rotate-keys --key-type dek
+
+# Scan application logs for inadvertent PAN exposure
+/fin-security scan --path ./logs/
 ```
 
 ## Key Patterns
 
-- Follow established conventions for financial-security
-- Validate inputs before processing
-- Document decisions and rationale
-- Test outputs against requirements
-- Iterate based on feedback
+- Pattern: PCI Scope Reduction via Hosted Payment Page
+- Pattern: Field-Level Encryption with KMS Key Hierarchy
+- Pattern: TLS Configuration Hardening for Financial APIs
+- Pattern: HSM-Backed Key Ceremony Documentation
 
 ## Related Plugins
 

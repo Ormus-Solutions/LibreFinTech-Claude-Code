@@ -5,13 +5,13 @@ Blockchain integration, wallet management, smart contracts
 ## What's Included
 
 ### Agents
-- **Crypto Engineer** - Specialized agent for Blockchain integration, wallet management, smart contracts
+- **Crypto Engineer** - Use this agent when building wallet generation or key custody, signing blockchain transactions, deploying or calling smart contracts, or integrating DeFi protocols on Ethereum-compatible chains or Bitcoin.
 
 ### Commands
-- `/crypto` - Quick-access command for cryptocurrency workflows
+- `/crypto` - Generate a wallet, sign a transaction, deploy a contract, or verify on-chain state.
 
 ### Skills
-- **Crypto Patterns** - Pattern library and knowledge base for cryptocurrency
+- **Crypto Patterns** - Crypto code: HD wallet derivation with secure randomness, EIP-1559 gas estimation, safe ERC-20 transfers, Safe multisig transactions, and private mempool MEV protection, plus key-handling anti-patterns.
 
 ## Install
 
@@ -35,23 +35,26 @@ This works in one step on Claude Code 2.1.275 or later; if you already added the
 ## Usage Examples
 
 ```
-# Use the command directly
-/crypto analyze
+# Generate new Ethereum mainnet wallet
+/crypto wallet --network mainnet
 
-# Use the command with specific input
-/crypto generate --context "your project"
+# Sign a Bitcoin transaction offline
+/crypto sign --network bitcoin --tx <unsigned-psbt>
 
-# Reference patterns from the skill
-"Apply crypto-patterns patterns to this implementation"
+# Deploy ERC-20 token to Sepolia testnet
+/crypto deploy --network sepolia --contract ./artifacts/MyToken.json
+
+# Verify transaction confirmation and status
+/crypto verify --network mainnet --tx 0xabc123...
 ```
 
 ## Key Patterns
 
-- Follow established conventions for cryptocurrency
-- Validate inputs before processing
-- Document decisions and rationale
-- Test outputs against requirements
-- Iterate based on feedback
+- Pattern: HD Wallet Derivation with Secure Randomness
+- Pattern: EIP-1559 Gas Estimation
+- Pattern: ERC-20 Safe Transfer with Approval Check
+- Pattern: Multisig Transaction via Safe (Gnosis Safe)
+- Pattern: MEV Protection via Private Mempool
 
 ## Related Plugins
 

@@ -5,13 +5,13 @@ Open banking standards, consent management, API security
 ## What's Included
 
 ### Agents
-- **Open Banking Engineer** - Specialized agent for Open banking standards, consent management, API security
+- **Open Banking Engineer** - Use this agent when implementing the protocol layer of Open Banking as a third-party provider: FAPI 1.0 Baseline and Advanced, dynamic client registration, consent state machines for account and payment access, and UK Open Banking, Berlin Group NextGenPSD2, or STET specifics.
 
 ### Commands
-- `/open-banking` - Quick-access command for open-banking workflows
+- `/open-banking` - Register a TPP, create consents, access account data, or initiate payments against an Open Banking API.
 
 ### Skills
-- **Open Banking Patterns** - Pattern library and knowledge base for open-banking
+- **Open Banking Patterns** - Open Banking code: the FAPI 1.0 Advanced authorization flow, consent persistence and renewal, and a consent event webhook handler, plus anti-patterns such as reused or unrevoked consents and plaintext tokens.
 
 ## Install
 
@@ -35,23 +35,24 @@ This works in one step on Claude Code 2.1.275 or later; if you already added the
 ## Usage Examples
 
 ```
-# Use the command directly
-/open-banking analyze
+# Register TPP with Barclays sandbox via DCR
+/open-banking register --aspsp barclays --standard uk-ob --sandbox
 
-# Use the command with specific input
-/open-banking generate --context "your project"
+# Create 90-day AIS consent for account aggregation
+/open-banking consent --aspsp barclays --consent-type ais --standard uk-ob
 
-# Reference patterns from the skill
-"Apply open-banking-patterns patterns to this implementation"
+# Fetch accounts using authorized consent
+/open-banking accounts --consent-id aac-001234 --aspsp barclays
+
+# Initiate GBP domestic payment
+/open-banking payments --consent-id pip-001234 --aspsp barclays --standard uk-ob
 ```
 
 ## Key Patterns
 
-- Follow established conventions for open-banking
-- Validate inputs before processing
-- Document decisions and rationale
-- Test outputs against requirements
-- Iterate based on feedback
+- Pattern: FAPI 1.0 Advanced Authorization Flow
+- Pattern: Consent Persistence and Renewal
+- Pattern: Webhook Handler for Consent Events
 
 ## Related Plugins
 
