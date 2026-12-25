@@ -5,13 +5,13 @@ Identity verification, sanctions screening, transaction monitoring
 ## What's Included
 
 ### Agents
-- **Kyc Aml Engineer** - Specialized agent for Identity verification, sanctions screening, transaction monitoring
+- **Kyc Aml Engineer** - Use this agent when building customer onboarding with identity verification, risk-based due diligence tiers, sanctions and PEP screening, beneficial-owner resolution, AML transaction monitoring, or SAR and CTR filing workflows.
 
 ### Commands
-- `/kyc-aml` - Quick-access command for kyc-aml workflows
+- `/kyc-aml` - Build identity verification, sanctions screening, AML monitoring, or SAR and CTR filing workflows.
 
 ### Skills
-- **Kyc Aml Patterns** - Pattern library and knowledge base for kyc-aml
+- **Kyc Aml Patterns** - KYC and AML code: risk-based KYC tiering, UBO graph traversal, SAR filing automation with tipping-off prevention, and perpetual KYC triggers, plus anti-patterns such as one-time KYC and binary pass or fail decisions.
 
 ## Install
 
@@ -35,23 +35,25 @@ This works in one step on Claude Code 2.1.275 or later; if you already added the
 ## Usage Examples
 
 ```
-# Use the command directly
-/kyc-aml analyze
+# Run CDD verification for a new individual customer
+/kyc-aml verify --customer-id CUST-001 --risk-level cdd
 
-# Use the command with specific input
-/kyc-aml generate --context "your project"
+# Screen entity against all sanctions lists
+/kyc-aml screen --customer-id ENTITY-001 --screen-lists all
 
-# Reference patterns from the skill
-"Apply kyc-aml-patterns patterns to this implementation"
+# Run AML monitoring on a transaction pattern
+/kyc-aml monitor --customer-id CUST-001 --transaction-id TXN-BATCH-001
+
+# Prepare SAR for filing
+/kyc-aml file --filing-type sar --customer-id CUST-001
 ```
 
 ## Key Patterns
 
-- Follow established conventions for kyc-aml
-- Validate inputs before processing
-- Document decisions and rationale
-- Test outputs against requirements
-- Iterate based on feedback
+- Pattern: Risk-Based KYC Tiering
+- Pattern: UBO Graph Traversal
+- Pattern: SAR Filing Automation with Tipping-Off Prevention
+- Pattern: pKYC (Perpetual KYC) Event Triggers
 
 ## Related Plugins
 
