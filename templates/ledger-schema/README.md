@@ -1,0 +1,42 @@
+# Ledger schema template
+
+A double-entry ledger schema in one file, [`schema.sql`](schema.sql), with a test that loads it and tries to break it.
+
+## What it is for
+
+A starting point for a ledger where the database, not the application, holds the rules:
+
+- **Integer minor units.** `amount_minor` is an integer (cents for USD). A float or a text value is refused by a `CHECK`, and so is zero or a negative amount: the direction of an entry is its `direction` column, `debit` or `credit`.
+- **A currency on every entry.** An entry's currency must be the currency of its account.
+- **Debits equal credits.** A transaction starts with `posted = 0`. Setting `posted = 1` is refused unless the transaction has entries and, for each currency, its debits equal its credits.
+- **Append-only.** An `UPDATE` or `DELETE` on `entries` is always refused. A posted transaction cannot be changed, deleted or set back to not posted, and takes no new entries. A correction is a new transaction that reverses the old one.
+- **One post per business event.** `transactions.reference` is unique, so a retry with the same reference does not post twice.
+- **Balances.** The view `account_balances` sums the entries of posted transactions per account.
+
+Write a transaction inside one database transaction: insert the row in `transactions`, insert its entries, then set `posted = 1`. When the last step is refused, roll back.
+
+## Dialect
+
+The file is written for SQLite and tested on SQLite only, through the `sqlite3` module of the Python standard library (SQLite 3.53.4 with Python 3.14.7 on the machine that ran the test). The rules are triggers that use SQLite's `RAISE(ABORT, ...)`, and the integer check uses SQLite's `typeof()`. For another database, treat the file as a description of the rules and write them again in that database's own terms, with this test as the list of cases to pass.
+
+Each connection must run `PRAGMA foreign_keys = ON;`. SQLite does not enforce foreign keys without it.
+
+## Run the test
+
+From this folder:
+
+```bash
+python3 -m unittest -v
+```
+
+It runs 12 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update or a delete of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
+
+## What it does not cover
+
+- A chart of accounts, account types, or normal balances per account type.
+- Currency conversion. A transaction with two currencies must balance in each one; an exchange needs its own accounts and rate handling.
+- Accounting periods, period close, and reporting.
+- Access control. The triggers stop a change through SQL; a person who can alter the schema can drop them. Limit who holds that right in your database.
+- Performance at scale: partitioning, balance snapshots, archiving.
+
+`__init__.py` is empty. It is there so that `python3 -m unittest discover -s templates -p 'test_*.py'` from the repository root finds this folder's test.

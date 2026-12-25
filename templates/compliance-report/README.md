@@ -1,0 +1,47 @@
+# Compliance report scaffold
+
+An evidence export in Python 3, standard library only: audit events in, a dated JSON and Markdown report with a content hash out.
+
+## What it is for
+
+This is an engineering scaffold for collecting evidence. A reviewer or an auditor asks "show me who approved refunds in that period"; the script turns a list of audit events into a report a person can read and a machine can check.
+
+It is not legal or compliance advice. It does not say what a regulation requires, which events you must keep, or whether a control passed. Legal interpretation and sign-off stay with the operator's compliance function.
+
+`evidence_export.py` reads a JSON list of events. Each event has six text fields: `id`, `timestamp`, `actor`, `action`, `resource`, `outcome`. An event with a missing field, or an id that appears twice, stops the export. The script writes:
+
+- `evidence-<date>.json`: the report date, the event count, the first and last event time, counts by action and by outcome, the events ordered by timestamp and id, and `content_hash`.
+- `evidence-<date>.md`: the same content as tables.
+
+`content_hash` is the SHA-256 of the ordered events as canonical JSON (sorted keys, no extra spaces, UTF-8). The same events give the same hash in any input order and on any report date. A changed, added or removed event gives another hash.
+
+## Run it
+
+From this folder, with the synthetic events in [`sample_events.json`](sample_events.json):
+
+```bash
+python3 evidence_export.py sample_events.json --out out --date 2026-01-07
+python3 evidence_export.py --verify out/evidence-2026-01-07.json
+```
+
+The first command prints the two file paths and the hash. The second prints `hash matches` and exits 0; after an edit to the events in the file it prints `hash does not match` and exits 1. Without `--date` the report takes today's date in UTC.
+
+## Run the test
+
+From this folder:
+
+```bash
+python3 -m unittest -v
+```
+
+It runs 9 tests. No network, no account, nothing to install.
+
+## What it does not cover
+
+- Where the events come from. Export them from your own audit log, and map your field names to the six fields.
+- Proof of origin. The hash shows that the events in a report match the hash in the same report. A person who can rewrite the whole file can also rewrite the hash. To detect that, store the hash where the writer of the report cannot change it, or sign it.
+- Completeness. The script cannot know about an event that was never recorded.
+- Timestamps. They are compared as text, so use one format in one time zone, for example ISO 8601 in UTC as in the sample.
+- Redaction, retention and access rules for the report itself. The report copies each event as it is.
+
+`__init__.py` is empty. It is there so that `python3 -m unittest discover -s templates -p 'test_*.py'` from the repository root finds this folder's test.
