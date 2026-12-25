@@ -482,8 +482,8 @@ Period locking (preventing posting to closed periods) must be enforced at the da
 
 ## Cross-references
 
-- [`payment-processing`](../payment-processing/) — events that feed the ledger
-- [`reconciliation`](../reconciliation/) — external comparison patterns
-- [`financial-reporting`](../financial-reporting/) — analytical layer on top of the ledger
-- [`audit-trails`](../audit-trails/) — for regulatory audit requirements
-- [`regulatory-compliance`](../regulatory-compliance/) — for compliance-specific ledger requirements
+- [`payment-processing`](../../../payment-processing/) — events that feed the ledger
+- [`reconciliation`](../../../reconciliation/) — external comparison patterns
+- [`financial-reporting`](../../../financial-reporting/) — analytical layer on top of the ledger
+- [`audit-trails`](../../../audit-trails/) — for regulatory audit requirements
+- [`regulatory-compliance`](../../../regulatory-compliance/) — for compliance-specific ledger requirements

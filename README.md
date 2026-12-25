@@ -104,14 +104,14 @@ Each plugin ships one agent, one slash command, and one skill: 20 agents, 20 com
 ### Install from Claude Code
 
 ```
-/plugin marketplace add HermeticOrmus/LibreFinTech-Claude-Code
+/plugin marketplace add Ormus-Solutions/LibreFinTech-Claude-Code
 /plugin install payment-processing@libre-fintech
 ```
 
 Install any other plugin the same way, by the name in the tables above: `/plugin install <plugin>@libre-fintech`. From a terminal, the same thing is:
 
 ```bash
-claude plugin marketplace add HermeticOrmus/LibreFinTech-Claude-Code
+claude plugin marketplace add Ormus-Solutions/LibreFinTech-Claude-Code
 claude plugin install payment-processing@libre-fintech
 ```
 
@@ -120,14 +120,14 @@ claude plugin install payment-processing@libre-fintech
 Grok Build reads the same plugin folders. Add the marketplace, then install any plugin by the name in the tables above:
 
 ```bash
-grok plugin marketplace add HermeticOrmus/LibreFinTech-Claude-Code
+grok plugin marketplace add Ormus-Solutions/LibreFinTech-Claude-Code
 grok plugin install payment-processing@LibreFinTech-Claude-Code --trust
 ```
 
 Grok asks you to trust a plugin before it installs it; `--trust` is that answer. To install one plugin straight from its folder, without the marketplace:
 
 ```bash
-grok plugin install HermeticOrmus/LibreFinTech-Claude-Code#plugins/payment-processing --trust
+grok plugin install Ormus-Solutions/LibreFinTech-Claude-Code#plugins/payment-processing --trust
 ```
 
 From a clone, `./setup.sh --grok` installs every plugin into Grok Build, with the same `--only`, `--list`, and `--uninstall` options. `libre-fintech-hooks` uses a hook format Grok Build supports, but it has not been verified in a live Grok session yet.
@@ -137,7 +137,7 @@ From a clone, `./setup.sh --grok` installs every plugin into Grok Build, with th
 `setup.sh` registers your clone as the `libre-fintech` marketplace and installs every plugin through the Claude Code CLI. `./setup.sh --list` shows the plugins, `./setup.sh --only payment-processing,ledger-design,fraud-detection` installs a subset, and `./setup.sh --uninstall` removes them. It needs `claude` and `jq` on your `PATH`.
 
 ```bash
-git clone https://github.com/HermeticOrmus/LibreFinTech-Claude-Code.git ~/projects/LibreFinTech-Claude-Code
+git clone https://github.com/Ormus-Solutions/LibreFinTech-Claude-Code.git ~/projects/LibreFinTech-Claude-Code
 cd ~/projects/LibreFinTech-Claude-Code
 ./setup.sh
 ```

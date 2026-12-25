@@ -71,4 +71,4 @@ Removes `scratch/` (the clean configs and any PR clone) from every run, and noth
 ## Helpers
 
 - `bin/control-libre-fintech`: the commands above. `--help` prints them.
-- `scripts/check.sh` (repo root): the one check command CI runs on every pull request and on push to `main`.
+- `scripts/check.sh` (repo root): the one check command. Run `bash scripts/check.sh` locally before opening a PR; there is no hosted CI.

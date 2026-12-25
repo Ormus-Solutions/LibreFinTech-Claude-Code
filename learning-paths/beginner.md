@@ -41,9 +41,8 @@ Build it once. The patterns transfer to every fintech project.
 
 ## Read deeper
 
-- [`docs/payments-101`](../docs/) — payment processing fundamentals
-- [`docs/ledger-fundamentals`](../docs/) — double-entry, event sourcing
-- [`docs/regulatory-landscape`](../docs/) — what you need to know about PCI, PSD2, AML
+- [`payment-processing`](../plugins/payment-processing/skills/payment-processing/SKILL.md) — payment processing fundamentals
+- [`ledger-design`](../plugins/ledger-design/skills/ledger-design/SKILL.md) — double-entry, event sourcing
 
 ## Common gotchas
 
