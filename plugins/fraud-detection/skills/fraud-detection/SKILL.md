@@ -351,7 +351,7 @@ def calculate_psi(expected, actual, buckets=10):
 
 ## Cross-references
 
-- [`payment-processing`](../payment-processing/) — for pre-payment screening
-- [`kyc-aml`](../kyc-aml/) — identity verification (KYC) is distinct from fraud detection
-- [`risk-management`](../risk-management/) — for broader risk frameworks
-- [`audit-trails`](../audit-trails/) — for fraud-decision audit trail
+- [`payment-processing`](../../../payment-processing/) — for pre-payment screening
+- [`kyc-aml`](../../../kyc-aml/) — identity verification (KYC) is distinct from fraud detection
+- [`risk-management`](../../../risk-management/) — for broader risk frameworks
+- [`audit-trails`](../../../audit-trails/) — for fraud-decision audit trail

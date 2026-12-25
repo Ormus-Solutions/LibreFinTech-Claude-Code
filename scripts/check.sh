@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The one check command for LibreFinTech-Claude-Code. CI runs it on every pull request and on every push to
-# main (.github/workflows/check.yml), and the kitchen's Desk runs it before opening a PR.
+# The one check command for LibreFinTech-Claude-Code. There is no hosted CI: run it locally with
+# `bash scripts/check.sh` before opening a PR, as the kitchen's Desk does.
 # It validates the marketplace and every plugin with Claude Code and with Grok Build, then
 # installs every plugin into a clean Claude Code config and a clean Grok Build home.
 # Needs claude, grok, jq, git and python3 on PATH. Your own config is never touched: both

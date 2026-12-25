@@ -52,7 +52,7 @@ claude plugin validate .
 claude plugin validate plugins/<plugin>
 ```
 
-Install from your clone into a throwaway config, the way CI does, and check what loaded:
+Install from your clone into a throwaway config, the way `bash scripts/check.sh` does, and check what loaded:
 
 ```bash
 export CLAUDE_CONFIG_DIR=$(mktemp -d)
@@ -63,7 +63,7 @@ claude plugin list
 unset CLAUDE_CONFIG_DIR
 ```
 
-`claude plugin details` lists the plugin's skills (its commands appear there too) and agents, so you can confirm a new one is picked up. CI (`.github/workflows/check.yml`, running `bash scripts/check.sh`) runs the same validate and clean-install checks on every pull request. The same script also checks that `.grok-plugin/marketplace.json` matches the Claude manifest, validates every plugin with `grok plugin validate`, and installs them into a clean Grok Build home; after you change `.claude-plugin/marketplace.json`, run `python3 scripts/sync-grok-manifest.py` and commit the file it writes. If this is your first contribution to the repo, GitHub holds that CI run until a maintainer approves it.
+`claude plugin details` lists the plugin's skills (its commands appear there too) and agents, so you can confirm a new one is picked up. `bash scripts/check.sh` runs the same validate and clean-install checks. It is the one check command, and you run it locally before opening a pull request; there is no hosted CI. The same script also checks that `.grok-plugin/marketplace.json` matches the Claude manifest, validates every plugin with `grok plugin validate`, and installs them into a clean Grok Build home; after you change `.claude-plugin/marketplace.json`, run `python3 scripts/sync-grok-manifest.py` and commit the file it writes.
 
 ## What we welcome
 
@@ -107,7 +107,7 @@ cd LibreFinTech-Claude-Code
 ./setup.sh
 ```
 
-Before opening a PR, run `claude plugin validate .` and `claude plugin validate plugins/<plugin>` for each plugin you touched. CI runs the same checks and a clean install of every plugin. Agents live in `plugins/<plugin>/agents/<name>.md`, commands in `plugins/<plugin>/commands/<name>.md`, and skills in `plugins/<plugin>/skills/<name>/SKILL.md`, each with a frontmatter `description` that says when to use it.
+Before opening a PR, run `claude plugin validate .` and `claude plugin validate plugins/<plugin>` for each plugin you touched. `bash scripts/check.sh` runs the same checks and a clean install of every plugin; it is the one check command, and you run it locally before opening a PR. There is no hosted CI. Agents live in `plugins/<plugin>/agents/<name>.md`, commands in `plugins/<plugin>/commands/<name>.md`, and skills in `plugins/<plugin>/skills/<name>/SKILL.md`, each with a frontmatter `description` that says when to use it.
 
 ## Branch + PR workflow
 

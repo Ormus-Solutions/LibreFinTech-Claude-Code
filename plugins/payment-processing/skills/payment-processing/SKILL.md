@@ -372,8 +372,8 @@ Long-running payment operations (settlement, complex routing) should not run syn
 
 ## Cross-references
 
-- [`ledger-design`](../ledger-design/) — for persisting payment events
-- [`fraud-detection`](../fraud-detection/) — for pre-payment screening
-- [`reconciliation`](../reconciliation/) — for daily balance verification
-- [`regulatory-compliance`](../regulatory-compliance/) — for PCI DSS, PSD2, SCA
-- [`financial-security`](../financial-security/) — for PCI scope + encryption
+- [`ledger-design`](../../../ledger-design/) — for persisting payment events
+- [`fraud-detection`](../../../fraud-detection/) — for pre-payment screening
+- [`reconciliation`](../../../reconciliation/) — for daily balance verification
+- [`regulatory-compliance`](../../../regulatory-compliance/) — for PCI DSS, PSD2, SCA
+- [`financial-security`](../../../financial-security/) — for PCI scope + encryption
