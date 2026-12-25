@@ -14,6 +14,18 @@ This plugin encodes the patterns for ledgers that:
 - Handle multi-currency, rounding, and FX correctly
 - Scale to millions of events without losing the audit trail
 
+## Install
+
+```
+/plugin install ledger-design --marketplace Ormus-Solutions/LibreFinTech-Claude-Code
+```
+
+This works in one step on Claude Code 2.1.275 or later; if you already added the `libre-fintech` marketplace, run this instead:
+
+```
+/plugin install ledger-design@libre-fintech
+```
+
 ## Contents
 
 ### Agents

@@ -13,9 +13,21 @@ RTGS, instant payments, clearing, netting
 ### Skills
 - **Settlement Patterns** - Pattern library and knowledge base for real-time-settlement
 
+## Install
+
+```
+/plugin install real-time-settlement --marketplace Ormus-Solutions/LibreFinTech-Claude-Code
+```
+
+This works in one step on Claude Code 2.1.275 or later; if you already added the `libre-fintech` marketplace, run this instead:
+
+```
+/plugin install real-time-settlement@libre-fintech
+```
+
 ## Quick Start
 
-1. Copy this plugin to your Claude Code plugins directory
+1. Install the plugin (see Install above)
 2. Use the agent for guided, multi-step workflows
 3. Use the command for quick, targeted operations
 4. Reference the skill for patterns and best practices
