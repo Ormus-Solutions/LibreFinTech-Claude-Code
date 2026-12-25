@@ -571,6 +571,121 @@ class WebhookHandlerTest(unittest.TestCase):
                 self.assertEqual(self.deliver(body=body), (400, "bad payload"))
         self.assertEqual(self.recorded(), [])
 
+    def test_payload_that_cannot_be_read_or_stored_is_refused(self):
+        # Both are signed, so they reach the parser. Nesting past the
+        # parser's limit raises RecursionError there, and an id with a lone
+        # surrogate cannot be written as UTF-8 text.
+        bodies = (b"[" * 200000, b'{"a":' * 200000, b'{"id": "\\ud800"}',
+                  b'{"id": "evt_\\udfff"}')
+        for mode in MODES:
+            always_open = mode.get("autocommit") is False
+            for body in bodies:
+                with self.subTest(mode=mode, body=body[:20]):
+                    self.connect(mode)
+                    self.assertEqual(
+                        self.deliver(body=body), (400, "bad payload"))
+                    self.assertEqual(self.seen, [])
+                    self.assertEqual(
+                        self.connection.in_transaction, always_open)
+                    self.drop_pending()
+                    self.assertEqual(self.recorded(), [])
+                    self.assertEqual(self.deliver(), (200, "processed"))
+
+    def test_work_that_undoes_the_record_is_left_for_a_retry(self):
+        # `work` names the store's savepoint: the insert is gone although
+        # nothing was committed or rolled back as a whole.
+        def undo_record(event):
+            self.connection.execute("INSERT INTO app VALUES ('done')")
+            self.connection.execute("ROLLBACK TO webhook_event")
+
+        for mode in MODES:
+            always_open = mode.get("autocommit") is False
+            with self.subTest(mode=mode):
+                self.connect(mode)
+                with self.assertRaises(RuntimeError) as caught:
+                    self.deliver(process=undo_record)
+                self.assertIn("left for a retry", str(caught.exception))
+                self.assertEqual(self.connection.in_transaction, always_open)
+                self.drop_pending()
+                self.assertEqual(self.recorded(), [])
+                self.assertEqual(self.notes(), [])
+                self.assertEqual(self.deliver(), (200, "processed"))
+                self.assertEqual(self.deliver(), (200, "duplicate"))
+
+    def test_clean_up_that_fails_after_work_committed_keeps_the_record(self):
+        # The open case of the README, for another statement than the
+        # delete: `work` committed the record, and the store's next
+        # statement fails with an error that does not say "no savepoint".
+        def commit_then_return(event):
+            self.end("COMMIT")
+
+        def commit_then_fail(event):
+            self.end("COMMIT")
+            raise ValueError("downstream is down")
+
+        cases = ((commit_then_return, "RELEASE"),
+                 (commit_then_fail, "ROLLBACK TO"))
+        for mode in MODES:
+            always_open = mode.get("autocommit") is False
+            for process, statement in cases:
+                with self.subTest(mode=mode, statement=statement):
+                    self.connect(mode, factory=FailingConnection)
+                    self.connection.error = sqlite3.DatabaseError
+                    self.connection.fail_on = statement
+                    with self.assertRaises(sqlite3.DatabaseError) as caught:
+                        self.deliver(process=process)
+                    self.assertIn("injected", str(caught.exception))
+                    self.assertEqual(
+                        self.connection.in_transaction, always_open)
+                    self.drop_pending()
+                    self.assertEqual(self.recorded(), ["evt_1"])
+                    self.assertEqual(self.deliver(), (200, "duplicate"))
+
+    def test_store_that_cannot_make_its_table_leaves_no_transaction(self):
+        # Another connection writes (the CREATE TABLE is refused) or reads
+        # (only the commit of an autocommit=False connection is refused).
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        holds = (("writes", ("BEGIN IMMEDIATE",)),
+                 ("reads", ("BEGIN", "SELECT count(*) FROM app")))
+        number = 0
+        for mode in MODES:
+            always_open = mode.get("autocommit") is False
+            for name, statements in holds:
+                if name == "reads" and not always_open:
+                    continue  # a reader stops no CREATE TABLE of the others
+                with self.subTest(mode=mode, other=name):
+                    number += 1
+                    path = os.path.join(folder.name, "made%d.db" % number)
+                    other = sqlite3.connect(path, isolation_level=None)
+                    self.addCleanup(other.close)
+                    other.execute("CREATE TABLE app (note TEXT)")
+                    self.connection = sqlite3.connect(
+                        path, timeout=0.2, **mode)
+                    self.addCleanup(self.connection.close)
+                    pending = []
+                    if name == "reads":
+                        self.connection.execute(
+                            "INSERT INTO app VALUES ('pending')")
+                        pending = ["pending"]
+                    for statement in statements:
+                        other.execute(statement)
+                    with self.assertRaises(sqlite3.OperationalError) as lock:
+                        webhook_handler.EventStore(self.connection)
+                    self.assertIn("locked", str(lock.exception))
+                    self.assertEqual(
+                        self.connection.in_transaction, always_open)
+                    other.execute("ROLLBACK")
+                    # What was pending is still pending, and still there.
+                    self.assertEqual(self.notes(), pending)
+                    self.store = webhook_handler.EventStore(self.connection)
+                    self.seen = []
+                    self.assertEqual(self.deliver(), (200, "processed"))
+                    self.assertEqual(self.deliver(), (200, "duplicate"))
+                    self.drop_pending()
+                    self.assertEqual(self.notes(), pending)
+                    self.assertEqual(self.recorded(), ["evt_1"])
+
 
 if __name__ == "__main__":
     unittest.main()

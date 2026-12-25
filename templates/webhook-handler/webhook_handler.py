@@ -38,6 +38,11 @@ class EventStore:
     is written. On a connection made with autocommit=False one is always
     open, so there the table is created and committed together with what
     was pending.
+
+    When the table cannot be made (the database is locked, for one), the
+    error propagates and the store opens no transaction. On a connection
+    made with autocommit=False a commit that fails leaves what was pending
+    as it was, still pending.
     """
 
     def __init__(self, connection):
@@ -79,9 +84,15 @@ class EventStore:
         `work` must not commit or roll back on this connection. When it does,
         the record is deleted, so the event is left for a retry: an error
         from `work` propagates, and a `work` that returned gets RuntimeError.
-        What `work` committed itself stays committed. When that delete fails
-        as well, its error propagates and the record stays, so the retry is
+        What `work` committed itself stays committed. When the store's
+        clean-up fails there as well (the delete on a locked database, for
+        one), its error propagates and the record stays, so the retry is
         answered as a duplicate.
+
+        `work` must not name the store's savepoint, `webhook_event`, either.
+        When it rolls back to it, the record is gone at the end: the whole
+        transaction is rolled back, `work` included, and RuntimeError is
+        raised, so the event is left for a retry.
         """
         connection = self.connection
         self._refuse_open_transaction("process_once opens and closes its own")
@@ -120,6 +131,11 @@ class EventStore:
                 raise RuntimeError(
                     "work must not commit or roll back on the store's"
                     " connection; the event is left for a retry") from None
+            if not self._recorded(event_id):
+                # `work` rolled back to the store's savepoint by its name.
+                raise RuntimeError(
+                    "work must not roll back the store's savepoint;"
+                    " the event is left for a retry")
             self._end("COMMIT")
         except BaseException:
             # A locked database again: a reader on another connection lets
@@ -199,6 +215,9 @@ def handle(secret, store, timestamp, signature, body, process,
     signature  str, the value of the provider's signature header (hex)
     body       bytes, the raw request body
     process    callable(event dict), your work for a new event
+
+    An error from `process` or from the store is not turned into an answer:
+    it propagates, as `EventStore.process_once` describes.
     """
     if not timestamp or not signature:
         return 400, "missing signature headers"
@@ -223,9 +242,15 @@ def handle(secret, store, timestamp, signature, body, process,
     try:
         event = json.loads(body)
         event_id = event["id"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
+        # RecursionError: nested deeper than the parser goes.
         return 400, "bad payload"
     if not isinstance(event_id, str) or not event_id:
+        return 400, "bad payload"
+    try:
+        event_id.encode("utf-8")
+    except UnicodeEncodeError:
+        # A lone surrogate ("\ud800"): the database cannot store it as text.
         return 400, "bad payload"
     if store.process_once(event_id, now, lambda: process(event)):
         return 200, "processed"
