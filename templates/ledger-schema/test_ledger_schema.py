@@ -348,6 +348,62 @@ class LedgerSchemaTest(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.draft("dep-1", [])
 
+    def test_ids_are_positive(self):
+        # With a row of id -1 the insert guards refused every insert that
+        # leaves the id out: SQLite gives NEW.id as -1 there.
+        inserts = (
+            "INSERT INTO accounts (id, code, name, currency)"
+            " VALUES (?, 'neg', 'Negative', 'USD')",
+            "INSERT INTO transactions (id, reference, description)"
+            " VALUES (?, 'neg', 'test')",
+            "INSERT INTO entries (id, transaction_id, account_id, direction,"
+            " amount_minor, currency) VALUES (?, 1, 1, 'debit', 100, 'USD')")
+        self.draft("ids-1", [])
+        for sql in inserts:
+            for row_id in (-1, 0):
+                with self.subTest(sql=sql[:24], row_id=row_id):
+                    self.refused("CHECK constraint failed: id > 0",
+                                 sql, (row_id,))
+        self.db.execute("INSERT INTO accounts (code, name, currency)"
+                        " VALUES ('3000', 'Fees', 'USD')")
+        self.posted_deposit()
+
+    def test_total_past_the_64_bit_limit_is_an_error(self):
+        # Written down in the README under what the template does not
+        # cover: SQLite's SUM raises instead of giving a wrong total.
+        largest = 2 ** 63 - 1
+        twice = self.draft("big-0", [
+            (1, "debit", largest, "USD"), (1, "debit", largest, "USD"),
+            (2, "credit", largest, "USD"), (2, "credit", largest, "USD")])
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            self.post(twice)
+        self.assertIn("integer overflow", str(caught.exception))
+        self.db.rollback()
+        for reference in ("big-1", "big-2"):
+            self.post(self.draft(reference, [
+                (1, "debit", largest, "USD"), (2, "credit", largest, "USD")]))
+        for read in (lambda: self.balance(1), lambda: self.db.execute(
+                "SELECT * FROM account_balances").fetchall()):
+            with self.assertRaises(sqlite3.OperationalError) as caught:
+                read()
+            self.assertIn("integer overflow", str(caught.exception))
+        self.assertEqual(self.balance(3), 0)
+
+    def test_connection_can_switch_two_kinds_of_rule_off(self):
+        # Also written down there: the CHECK rules and the foreign keys
+        # hold only while no connection switches them off. The triggers
+        # have no such switch.
+        transaction_id = self.posted_deposit()
+        self.db.execute("PRAGMA ignore_check_constraints = ON")
+        self.draft("off-1", [(1, "debit", 10.5, "USD")])
+        self.db.rollback()
+        self.db.execute("PRAGMA foreign_keys = OFF")
+        self.db.execute("DELETE FROM accounts WHERE id = 1")
+        self.db.rollback()
+        self.refused("append-only", "DELETE FROM entries")
+        self.refused("immutable", "DELETE FROM transactions WHERE id = ?",
+                     (transaction_id,))
+
     def test_correction_is_a_reversing_transaction(self):
         self.posted_deposit()
         reversal = self.draft("dep-1-reversal", [

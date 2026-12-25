@@ -9,7 +9,7 @@ A starting point for a ledger where the database, not the application, holds the
 - **Integer minor units.** `amount_minor` is an integer (cents for USD). A value that is not a whole number (`10.5`, `'abc'`) is refused by a `CHECK`, and so is zero or a negative amount. SQLite converts a whole number given as text or as a float (`'100'`, `10.0`) to an integer before the check, and stores the integer. The direction is not in the sign: the direction of an entry is its `direction` column, `debit` or `credit`.
 - **A currency on every entry.** An entry's currency must be the currency of its account, and an account that has entries keeps its currency.
 - **Debits equal credits.** A transaction starts with `posted = 0`; an insert with `posted = 1` is refused. Setting `posted = 1` is refused unless the transaction has entries and, for each currency, its debits equal its credits.
-- **Append-only.** An `UPDATE` or `DELETE` on `entries` is always refused. A posted transaction cannot be changed, deleted or set back to not posted, and takes no new entries. The id and the reference of a transaction are fixed, and so are the id and the code of an account. An insert that names an existing id (or an existing transaction reference or account code) is refused, so `INSERT OR REPLACE` and `UPDATE OR REPLACE` cannot swap a row out; this holds with `PRAGMA recursive_triggers` on or off. A correction is a new transaction that reverses the old one.
+- **Append-only.** An `UPDATE` or `DELETE` on `entries` is always refused. A posted transaction cannot be changed, deleted or set back to not posted, and takes no new entries. The id and the reference of a transaction are fixed, and so are the id and the code of an account. An insert that names an existing id (or an existing transaction reference or account code) is refused, so `INSERT OR REPLACE` and `UPDATE OR REPLACE` cannot swap a row out; this holds with `PRAGMA recursive_triggers` on or off. Ids are positive: an insert with an id of zero or less is refused. A correction is a new transaction that reverses the old one.
 - **One post per business event.** `transactions.reference` is unique, so a retry with the same reference does not post twice.
 - **Balances.** The view `account_balances` sums the entries of posted transactions per account.
 
@@ -29,14 +29,15 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 24 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update, a delete or a replace of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
+It runs 27 tests against an in-memory database: a balanced transaction posts, an unbalanced one is refused, an update, a delete or a replace of a posted entry is refused, and the other rules above. No network, no account, nothing to install.
 
 ## What it does not cover
 
 - A chart of accounts, account types, or normal balances per account type.
 - Currency conversion. A transaction with two currencies must balance in each one; an exchange needs its own accounts and rate handling.
 - Accounting periods, period close, and reporting.
-- Access control. The triggers stop a change through SQL; a person who can alter the schema can drop them. Limit who holds that right in your database.
+- Access control. The triggers stop a change through SQL; a person who can alter the schema can drop them. Limit who holds that right in your database. A connection can also switch off the `CHECK` rules (`PRAGMA ignore_check_constraints = ON`) and the foreign keys (`PRAGMA foreign_keys = OFF`) for itself; the triggers have no such switch.
+- Totals past the 64-bit integer limit (9223372036854775807 minor units). SQLite's `SUM` then raises `integer overflow`: such a transaction is not posted, and once the posted entries of one account pass the limit, neither the balance of that account nor the whole view can be read. Cap the amounts in your application.
 - Performance at scale: partitioning, balance snapshots, archiving.
 
 `__init__.py` is empty. It is there so that `python3 -m unittest discover -s templates -p 'test_*.py'` from the repository root finds this folder's test.

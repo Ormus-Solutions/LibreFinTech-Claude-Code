@@ -21,16 +21,21 @@
 -- rules hold with that pragma on or off. Give a row a new id (or leave the
 -- id out); an insert that names an existing id, account code or transaction
 -- reference is refused.
+--
+-- Ids are positive. In a BEFORE INSERT trigger SQLite gives NEW.id as -1
+-- when the insert leaves the id out (its documentation calls the value
+-- undefined), so with a row of id -1 the insert guards would refuse every
+-- insert that leaves the id out.
 
 CREATE TABLE accounts (
-    id        INTEGER PRIMARY KEY,
+    id        INTEGER PRIMARY KEY CHECK (id > 0),
     code      TEXT NOT NULL UNIQUE,
     name      TEXT NOT NULL,
     currency  TEXT NOT NULL CHECK (length(currency) = 3)
 );
 
 CREATE TABLE transactions (
-    id           INTEGER PRIMARY KEY,
+    id           INTEGER PRIMARY KEY CHECK (id > 0),
     -- The caller's idempotency key: a retry of the same business event
     -- hits the unique key instead of posting twice.
     reference    TEXT NOT NULL UNIQUE,
@@ -40,7 +45,7 @@ CREATE TABLE transactions (
 );
 
 CREATE TABLE entries (
-    id              INTEGER PRIMARY KEY,
+    id              INTEGER PRIMARY KEY CHECK (id > 0),
     transaction_id  INTEGER NOT NULL REFERENCES transactions (id),
     account_id      INTEGER NOT NULL REFERENCES accounts (id),
     direction       TEXT NOT NULL CHECK (direction IN ('debit', 'credit')),
