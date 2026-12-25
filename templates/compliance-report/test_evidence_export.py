@@ -114,6 +114,39 @@ class EvidenceExportTest(unittest.TestCase):
                 self.assertEqual(
                     evidence_export.main(["--verify", json_path]), 1)
 
+    def test_verify_fails_after_an_edit_to_the_summary(self):
+        report = evidence_export.build_report(sample_events(), "2026-01-07")
+        self.assertTrue(evidence_export.verify(report))
+        edits = {
+            "counts_by_outcome": {"allowed": 4},
+            "counts_by_action": {"refund.approve": 4},
+            "period": {"first_event": "x",
+                       "last_event": report["period"]["last_event"]},
+            "event_count": 5,
+            "report_date": "07/01/2026",
+            "note": "reviewed",
+        }
+        for field, value in edits.items():
+            with self.subTest(field=field):
+                edited = copy.deepcopy(report)
+                edited[field] = value
+                self.assertFalse(evidence_export.verify(edited))
+        with self.subTest(field="report_date, another valid date"):
+            edited = copy.deepcopy(report)
+            edited["report_date"] = "2026-01-08"
+            self.assertTrue(evidence_export.verify(edited))
+        with tempfile.TemporaryDirectory() as out_dir:
+            edited = copy.deepcopy(report)
+            edited["counts_by_outcome"] = {"allowed": 4}
+            path = os.path.join(out_dir, "report.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(edited, handle)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = evidence_export.main(["--verify", path])
+            self.assertEqual(status, 1)
+            self.assertEqual(output.getvalue(), "report does not match\n")
+
     def test_verify_of_a_file_that_is_not_a_report_fails(self):
         for content in (b"[]", b'"x"', b"not json", b"\xff\xfe"):
             with self.subTest(content=content):
@@ -126,7 +159,7 @@ class EvidenceExportTest(unittest.TestCase):
                         status = evidence_export.main(["--verify", path])
                     self.assertEqual(status, 1)
                     self.assertEqual(output.getvalue(),
-                                     "hash does not match\n")
+                                     "report does not match\n")
 
     def test_bad_date_is_refused(self):
         with tempfile.TemporaryDirectory() as out_dir:

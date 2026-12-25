@@ -24,7 +24,7 @@ python3 evidence_export.py sample_events.json --out out --date 2026-01-07
 python3 evidence_export.py --verify out/evidence-2026-01-07.json
 ```
 
-The first command prints the two file paths and the hash. The second prints `hash matches` and exits 0; after an edit to the events in the file it prints `hash does not match` and exits 1, as it does for a file that is not a report. Without `--date` the report takes today's date in UTC.
+The first command prints the two file paths and the hash. The second builds the report again from the events in the file and compares the two. It prints `report matches` and exits 0; after an edit to the events, the hash, the event count, the period or a count table in the file it prints `report does not match` and exits 1, as it does for a file that is not a report. It accepts any report date that is a valid date, and it does not read the Markdown file. Without `--date` the report takes today's date in UTC.
 
 ## Run the test
 
@@ -34,11 +34,12 @@ From this folder:
 python3 -m unittest -v
 ```
 
-It runs 10 tests. No network, no account, nothing to install.
+It runs 11 tests. No network, no account, nothing to install.
 
 ## What it does not cover
 
 - Where the events come from. Export them from your own audit log, and map your field names to the six fields.
+- The Markdown file. `--verify` reads the JSON file only, so an edit to `evidence-<date>.md` is not detected. Write it again from a verified JSON file when in doubt.
 - Proof of origin. The hash shows that the events in a report match the hash in the same report. A person who can rewrite the whole file can also rewrite the hash. To detect that, store the hash where the writer of the report cannot change it, or sign it.
 - Completeness. The script cannot know about an event that was never recorded.
 - Timestamps. They are compared as text, so use one format in one time zone, for example ISO 8601 in UTC as in the sample.

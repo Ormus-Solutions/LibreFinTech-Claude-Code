@@ -4,7 +4,8 @@ Python 3 standard library only. It reads a JSON list of audit events and
 writes two files: `evidence-<date>.json` (for machines) and
 `evidence-<date>.md` (for a reviewer). Both carry a SHA-256 content hash of
 the events, so a reader can tell whether the events in a report were changed
-after the export.
+after the export. `--verify` checks the JSON file: its events against its
+hash and its summary. It does not read the Markdown file.
 
 This collects evidence. It does not decide what a regulation requires, and
 it does not judge whether a control passed. That stays with the operator's
@@ -132,15 +133,19 @@ def write_report(report, out_dir):
 
 
 def verify(report):
-    """True when the report's hash and count still match its events."""
+    """True when the report is exactly what its own events give.
+
+    The report is built again from its events and its date, and the two are
+    compared: the hash, the count, the period, both count tables and the
+    order of the events. A field that the export does not write fails too.
+    """
     if not isinstance(report, dict):
         return False
-    events = report.get("events")
     try:
-        return (normalize(events) == events
-                and content_hash(events) == report.get("content_hash")
-                and len(events) == report.get("event_count"))
-    except ValueError:
+        datetime.date.fromisoformat(report.get("report_date"))
+        return report == build_report(
+            report.get("events"), report["report_date"])
+    except (TypeError, ValueError):
         return False
 
 
@@ -149,7 +154,7 @@ def main(argv=None):
     parser.add_argument("events", nargs="?", help="JSON file: a list of events")
     parser.add_argument("--out", help="folder for the two report files")
     parser.add_argument("--date", help="report date, YYYY-MM-DD (default: today, UTC)")
-    parser.add_argument("--verify", metavar="REPORT", help="check a report's hash")
+    parser.add_argument("--verify", metavar="REPORT", help="check a JSON report")
     args = parser.parse_args(argv)
 
     if args.verify:
@@ -158,7 +163,7 @@ def main(argv=None):
                 ok = verify(json.load(handle))
         except ValueError:  # not JSON, or not UTF-8 text
             ok = False
-        print("hash matches" if ok else "hash does not match")
+        print("report matches" if ok else "report does not match")
         return 0 if ok else 1
     if not args.events or not args.out:
         parser.error("give EVENTS.json and --out DIR, or --verify REPORT.json")
