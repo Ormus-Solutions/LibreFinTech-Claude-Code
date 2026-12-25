@@ -42,7 +42,7 @@ For fintech specifically, the refactor is harder than other domains. AI codegen 
 | **Agents** | Specialist agents per plugin (payment engineer, ledger architect, fraud analyst) |
 | **Commands** | Quick-access slash commands per plugin |
 | **Skills** | Pattern libraries (idempotency keys, double-entry invariants, fraud rules) |
-| **Templates** | Webhook handlers, ledger schemas, compliance report scaffolds |
+| **Templates** | [Webhook handler](templates/webhook-handler/), [ledger schema](templates/ledger-schema/), [compliance report scaffold](templates/compliance-report/) |
 
 ---
 
